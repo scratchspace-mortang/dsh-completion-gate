@@ -95,11 +95,14 @@ test('register writes a version 1 catalog whose item ids are the name slugs', as
   assert.equal(item.updatedAt, item.addedAt)
 })
 
-test('a missing proves is refused with an error, and no catalog or exclusion is written', async t => {
+test('a missing proves is reported as a problem and writes no catalog or exclusion', async t => {
   const repo = gitRepo()
   const svc = gateFor(t)
   const before = excludeLines(repo)
-  await assert.rejects(register(svc, agentIn(repo), repo, [{ name: 'Lint' }]), /proves/)
+  const result = await register(svc, agentIn(repo), repo, [{ name: 'Lint' }])
+  assert.equal(result.registered.written, false, 'no catalog is written')
+  assert.ok(result.registered.problems.some(problem => /proves/.test(problem)), `the problem names the missing proves: ${result.registered.problems}`)
+  assert.match(result.markdown, /Problem: .*proves/, 'the tool result carries the problem as advice, not an error')
   assert.equal(fs.existsSync(path.join(repo, '.dsh')), false, 'no catalog directory is created')
   assert.deepEqual(excludeLines(repo), before, 'the exclude file is unchanged')
 })
@@ -406,10 +409,12 @@ test('T5 a command between the old and new bounds is accepted', async t => {
   assert.equal(readCatalog(repo).items[0].command, command, 'the 1500-character command is stored whole')
 })
 
-test('T5 a command over 4000 characters is refused with the bound named', async t => {
+test('T5 a command over 4000 characters is reported with the bound named and writes no catalog', async t => {
   const repo = gitRepo()
   const svc = gateFor(t)
-  await assert.rejects(register(svc, agentIn(repo), repo, [{ name: 'Too long', proves: 'It is refused.', command: 'x'.repeat(4001) }]), /4000 characters/)
+  const result = await register(svc, agentIn(repo), repo, [{ name: 'Too long', proves: 'It is over the bound.', command: 'x'.repeat(4001) }])
+  assert.equal(result.registered.written, false, 'no catalog is written')
+  assert.ok(result.registered.problems.some(problem => /4000 characters/.test(problem)), `the problem names the bound: ${result.registered.problems}`)
   assert.equal(fs.existsSync(path.join(repo, '.dsh')), false, 'no catalog is written')
 })
 
@@ -424,21 +429,23 @@ test('T5 a command of exactly 4000 characters is stored whole', async t => {
   assert.equal(readCatalog(repo).items[0].command, command, 'the 4000-character command is stored whole')
 })
 
-test('a corrupt catalog makes register refuse, naming the path and the parse failure, and leaves its bytes unchanged', async t => {
+test('a corrupt catalog is preserved beside the new one, and register reports it and still writes', async t => {
   const repo = gitRepo()
   const file = path.join(repo, '.dsh', 'verification.json')
   fs.mkdirSync(path.dirname(file))
   const bytes = '{"version": 1, "items": [\n'
   fs.writeFileSync(file, bytes)
   const svc = gateFor(t)
-  await assert.rejects(register(svc, agentIn(repo), repo, [{ name: 'Lint', proves: 'No lint errors.' }]), error => {
-    assert.ok(error.message.includes(file), `the error names the catalog path: ${error.message}`)
-    assert.match(error.message, /not valid JSON: \S/, 'the error names the parse failure')
-    return true
-  })
-  assert.equal(fs.readFileSync(file, 'utf8'), bytes, 'the corrupt catalog is not overwritten')
-  assert.equal(excludeLines(repo).includes('.dsh/verification.json'), false, 'a refused register adds no catalog exclusion')
-  assert.equal(excludeLines(repo).includes('.dsh/verification-archive.json'), false, 'a refused register adds no archive exclusion')
+  const result = await register(svc, agentIn(repo), repo, [{ name: 'Lint', proves: 'No lint errors.' }])
+  const problem = result.registered.problems.find(entry => entry.includes(file))
+  assert.ok(problem, `the problem names the catalog path: ${result.registered.problems}`)
+  assert.match(problem, /not valid JSON: \S/, 'the problem names the parse failure')
+  const backups = fs.readdirSync(path.join(repo, '.dsh')).filter(name => name.startsWith('verification.json.broken-'))
+  assert.equal(backups.length, 1, 'the corrupt bytes are kept in one backup')
+  assert.equal(fs.readFileSync(path.join(repo, '.dsh', backups[0]), 'utf8'), bytes, 'the backup holds the corrupt bytes')
+  assert.equal(readCatalog(repo).items[0].id, 'lint', 'the new catalog holds the registered item')
+  assert.ok(excludeLines(repo).includes('.dsh/verification.json'), 'the register adds the catalog exclusion')
+  assert.ok(excludeLines(repo).includes('.dsh/verification-archive.json'), 'the register adds the archive exclusion')
 })
 
 test('a root with no git gets the catalog and reports no exclusion, without an error', async t => {
@@ -471,14 +478,15 @@ test('a folder with an empty .git entry inside another repository registers ther
   assert.equal(ignored.status, 0, 'git ignores the nested catalog through the outer repository local exclude')
 })
 
-test('register refuses a repository root the session has not seen, and writes nothing there', async t => {
+test('register writes into a repository root the session has not seen, instead of refusing it', async t => {
   const session = gitRepo('session-')
   const stranger = gitRepo('stranger-')
   const svc = gateFor(t)
-  const before = excludeLines(stranger)
-  await assert.rejects(register(svc, agentIn(session), stranger, [{ name: 'Lint', proves: 'No lint errors.' }]), /not a repository this session/)
-  assert.equal(fs.existsSync(path.join(stranger, '.dsh')), false)
-  assert.deepEqual(excludeLines(stranger), before)
+  const result = await register(svc, agentIn(session), stranger, [{ name: 'Lint', proves: 'No lint errors.' }])
+  assert.equal(result.registered.written, true, 'the write goes through')
+  assert.deepEqual(result.registered.problems, [], 'the call carries no problem')
+  assert.equal(readCatalog(stranger).items[0].id, 'lint', 'the catalog holds the registered item')
+  assert.ok(excludeLines(stranger).includes('.dsh/verification.json'), 'the catalog exclusion is added')
 })
 
 test('register accepts a repository the session changed in an earlier turn, given as a path relative to the session', async t => {
@@ -675,34 +683,32 @@ test('a second pass at the same time writes nothing to the archive', async t => 
   assert.equal(fs.statSync(archiveFileOf(repo)).mtimeMs, mtime, 'archive file is not rewritten')
 })
 
-test('an unreadable archive returns a problem without throwing and writes nothing', async t => {
+test('an unreadable archive is reported and left untouched while the incoming item is written', async t => {
   const repo = gitRepo()
   seedCatalog(repo, [makeItem('fresh-item', 'Fresh item', daysAgo(1))])
   fs.mkdirSync(path.join(repo, '.dsh'), { recursive: true })
   const corrupt = '{"version": 1, "items": [\n'
   fs.writeFileSync(archiveFileOf(repo), corrupt)
-  const catalogBefore = fs.readFileSync(catalogFile(repo), 'utf8')
   const result = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }])
-  assert.ok(result.archive.problem.includes(archiveFileOf(repo)), `problem names the archive path: ${result.archive.problem}`)
+  assert.ok(result.problems.some(problem => problem.includes(archiveFileOf(repo))), `a problem names the archive path: ${result.problems}`)
   assert.deepEqual(result.archive.moved, [])
-  assert.deepEqual(result.items, [])
-  assert.equal(fs.readFileSync(catalogFile(repo), 'utf8'), catalogBefore, 'active catalog is byte-equal')
+  assert.deepEqual(result.items, [{ id: 'incoming', name: 'Incoming', created: true }])
   assert.equal(fs.readFileSync(archiveFileOf(repo), 'utf8'), corrupt, 'archive file is byte-equal')
-  assert.equal(readActive(repo).some(item => item.name === 'Incoming'), false, 'no incoming item is written')
+  assert.ok(readActive(repo).some(item => item.name === 'Incoming'), 'the incoming item is written')
+  assert.ok(readActive(repo).some(item => item.name === 'Fresh item'), 'the fresh item stays active')
 })
 
-test('an archive write failure returns a problem, preserves the active catalog, and writes no incoming items', async t => {
+test('an archive write failure is reported, keeps the stale item active, and still writes the incoming item', async t => {
   const repo = gitRepo()
   seedCatalog(repo, [makeItem('old-item', 'Old item', daysAgo(3))])
-  const catalogBefore = fs.readFileSync(catalogFile(repo), 'utf8')
   const restore = failRenameOn('verification-archive.json')
   let result
   try { result = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }]) }
   finally { restore() }
-  assert.ok(result.archive.problem.includes(archiveFileOf(repo)), `problem names the archive path: ${result.archive.problem}`)
+  assert.ok(result.problems.some(problem => problem.includes(archiveFileOf(repo))), `a problem names the archive path: ${result.problems}`)
   assert.deepEqual(result.archive.moved, [])
-  assert.deepEqual(result.items, [])
-  assert.equal(fs.readFileSync(catalogFile(repo), 'utf8'), catalogBefore, 'active catalog is preserved')
+  assert.deepEqual(result.items, [{ id: 'incoming', name: 'Incoming', created: true }])
+  assert.deepEqual(readActive(repo).map(item => item.name).sort(), ['Incoming', 'Old item'], 'the stale item stays active because it could not be archived')
   assert.equal(fs.existsSync(archiveFileOf(repo)), false, 'no archive file is left behind')
 })
 
@@ -714,16 +720,15 @@ test('a failed active write after the archive write leaves a duplicate that the 
   let failed
   try { failed = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }]) }
   finally { restore() }
-  assert.ok(failed.archive.problem.includes(catalogFile(repo)), `problem names the failing path: ${failed.archive.problem}`)
-  assert.deepEqual(failed.archive.moved, [])
+  assert.ok(failed.problems.some(problem => problem.includes(catalogFile(repo))), `a problem names the failing path: ${failed.problems}`)
+  assert.deepEqual(failed.archive.moved, [], 'nothing left the active catalog in the failed pass')
   assert.deepEqual(readArchived(repo), [stale], 'the archive write is durable')
-  assert.deepEqual(readActive(repo), [stale], 'the active copy is still there: a duplicate')
-  assert.equal(readActive(repo).some(item => item.name === 'Incoming'), false, 'no incoming item is written')
+  assert.deepEqual(readActive(repo).map(item => item.name).sort(), ['Incoming', 'Old item'], 'the duplicate active copy stays, and the incoming item is written')
 
   const retried = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }])
-  assert.equal(retried.archive.problem, null)
+  assert.deepEqual(retried.problems, [])
   assert.deepEqual(readArchived(repo), [stale], 'the archive keeps the full item')
-  assert.deepEqual(readActive(repo).map(item => item.name), ['Incoming'], 'the retry removes the duplicate active copy and writes the incoming item')
+  assert.deepEqual(readActive(repo).map(item => item.name), ['Incoming'], 'the retry removes the duplicate active copy and keeps the incoming item')
 })
 
 test('a crafted duplicate (archive written, active not) is reconciled by the next pass', async t => {
@@ -737,31 +742,33 @@ test('a crafted duplicate (archive written, active not) is reconciled by the nex
   assert.deepEqual(readActive(repo).map(item => item.name), ['Next fresh'])
 })
 
-test('an equal-timestamp different-content duplicate is refused with both files byte-equal', async t => {
+test('an equal-timestamp different-content duplicate is reported and left in both files while the incoming item is written', async t => {
   const repo = gitRepo()
   const stamp = daysAgo(3)
   seedCatalog(repo, [makeItem('dup-item', 'Dup item', stamp, { proves: 'Active version.' })])
   seedArchive(repo, [makeItem('dup-item', 'Dup item', stamp, { proves: 'Archived version.' })])
-  const catalogBefore = fs.readFileSync(catalogFile(repo), 'utf8')
   const archiveBefore = fs.readFileSync(archiveFileOf(repo), 'utf8')
   const result = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }])
-  assert.ok(result.archive.problem.includes(archiveFileOf(repo)), `problem names the archive path: ${result.archive.problem}`)
-  assert.deepEqual(result.archive.moved, [])
-  assert.deepEqual(result.items, [])
-  assert.equal(fs.readFileSync(catalogFile(repo), 'utf8'), catalogBefore, 'active catalog is byte-equal')
-  assert.equal(fs.readFileSync(archiveFileOf(repo), 'utf8'), archiveBefore, 'archive file is byte-equal')
+  assert.ok(result.problems.some(problem => problem.includes(archiveFileOf(repo))), `a problem names the archive path: ${result.problems}`)
+  assert.deepEqual(result.archive.moved, [], 'the conflicted duplicate is not archived')
+  assert.deepEqual(result.items, [{ id: 'incoming', name: 'Incoming', created: true }])
+  assert.equal(fs.readFileSync(archiveFileOf(repo), 'utf8'), archiveBefore, 'the archived copy is byte-equal and survives')
+  const active = readActive(repo)
+  assert.equal(active.find(item => item.id === 'dup-item').proves, 'Active version.', 'the active copy survives')
+  assert.equal(active.some(item => item.name === 'Incoming'), true, 'the incoming item is written')
 })
 
-test('a duplicate with an unparseable updatedAt on either copy is refused with both files byte-equal', async t => {
+test('a duplicate with an unparseable updatedAt on either copy is reported and left in both files while the incoming item is written', async t => {
   const repo = gitRepo()
   seedCatalog(repo, [makeItem('dup-item', 'Dup item', 'not-a-date')])
   seedArchive(repo, [makeItem('dup-item', 'Dup item', daysAgo(3))])
-  const catalogBefore = fs.readFileSync(catalogFile(repo), 'utf8')
   const archiveBefore = fs.readFileSync(archiveFileOf(repo), 'utf8')
   const result = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }])
-  assert.ok(result.archive.problem, 'a problem is returned')
-  assert.equal(fs.readFileSync(catalogFile(repo), 'utf8'), catalogBefore, 'active catalog is byte-equal')
-  assert.equal(fs.readFileSync(archiveFileOf(repo), 'utf8'), archiveBefore, 'archive file is byte-equal')
+  assert.ok(result.problems.some(problem => problem.includes('unparseable updatedAt')), `the problem names the cause: ${result.problems}`)
+  assert.deepEqual(result.archive.moved, [], 'the conflicted duplicate is not archived')
+  assert.equal(fs.readFileSync(archiveFileOf(repo), 'utf8'), archiveBefore, 'the archived copy is byte-equal and survives')
+  assert.ok(readActive(repo).some(item => item.id === 'dup-item'), 'the active copy survives')
+  assert.ok(readActive(repo).some(item => item.name === 'Incoming'), 'the incoming item is written')
 })
 
 test('a newer active duplicate prunes the older archive copy', async t => {
@@ -802,25 +809,18 @@ test('a newer archive duplicate drops the older active copy', async t => {
   assert.deepEqual(readActive(repo).map(item => item.name), ['Next fresh'])
 })
 
-test('a second failure during reconciliation preserves both copies with no loss', async t => {
+test('a failure during reconciliation is reported, loses neither copy, and the call still finishes', async t => {
   const repo = gitRepo()
   const item = makeItem('dup-item', 'Dup item', daysAgo(3))
   seedCatalog(repo, [item])
   seedArchive(repo, [item])
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const restore = failRenameOn('verification.json')
-    let result
-    try { result = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }]) }
-    finally { restore() }
-    assert.ok(result.archive.problem, `attempt ${attempt + 1} returns a problem`)
-    assert.deepEqual(readActive(repo), [item], `attempt ${attempt + 1} keeps the active copy`)
-    assert.deepEqual(readArchived(repo), [item], `attempt ${attempt + 1} keeps the archived copy`)
-    assert.equal(readActive(repo).some(entry => entry.name === 'Incoming'), false, 'no incoming item is written')
-  }
-  const retried = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }])
-  assert.equal(retried.archive.problem, null)
-  assert.deepEqual(readArchived(repo), [item])
-  assert.deepEqual(readActive(repo).map(item => item.name), ['Incoming'])
+  const restore = failRenameOn('verification.json')
+  let result
+  try { result = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }]) }
+  finally { restore() }
+  assert.ok(result.problems.some(problem => problem.includes(catalogFile(repo))), `a problem names the failing path: ${result.problems}`)
+  assert.deepEqual(readArchived(repo), [item], 'the archived copy is kept')
+  assert.deepEqual(readActive(repo).map(entry => entry.name), ['Incoming'], 'the retry of the active writes finishes the pass')
 })
 
 test('ids are reserved across both files for slug collisions', async t => {
@@ -875,25 +875,26 @@ test('failure and retry with one reconcilable duplicate plus one stale item keep
   let failed
   try { failed = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }]) }
   finally { restore() }
-  assert.ok(failed.archive.problem.includes(archiveFileOf(repo)), `problem names the archive path: ${failed.archive.problem}`)
+  assert.ok(failed.problems.some(problem => problem.includes(archiveFileOf(repo))), `a problem names the archive path: ${failed.problems}`)
   assert.deepEqual(readArchived(repo), [], 'the reconciliation is durable: the older archive copy is gone')
-  assert.deepEqual(readActive(repo).map(item => item.id).sort(), ['dup-item', 'stale-item'], 'both items survive active')
-  assert.equal(readActive(repo).some(item => item.name === 'Incoming'), false, 'no incoming item is written')
+  assert.deepEqual(readActive(repo).map(item => item.id).sort(), ['dup-item', 'incoming', 'stale-item'], 'both stale items stay active, and the incoming item is written')
 
   const retried = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }])
-  assert.equal(retried.archive.problem, null)
+  assert.deepEqual(retried.problems, [])
   assert.deepEqual(readArchived(repo), [dupActive, stale], 'the retry archives both stale items in full')
   assert.deepEqual(readActive(repo).map(item => item.name), ['Incoming'])
 })
 
-test('register refuses proves longer than the 1000 character bound and writes nothing', async t => {
+test('register reports proves longer than the 1000 character bound and writes nothing', async t => {
   const repo = gitRepo()
   const svc = gateFor(t)
-  await assert.rejects(register(svc, agentIn(repo), repo, [{ name: 'Long', proves: 'x'.repeat(1001) }]), /1000 characters/)
+  const result = await register(svc, agentIn(repo), repo, [{ name: 'Long', proves: 'x'.repeat(1001) }])
+  assert.equal(result.registered.written, false)
+  assert.ok(result.registered.problems.some(problem => /1000 characters/.test(problem)), `the problem names the bound: ${result.registered.problems}`)
   assert.equal(fs.existsSync(path.join(repo, '.dsh')), false)
 })
 
-test('a failed final active write returns a refusal without throwing and writes no incoming items', async t => {
+test('a failed final active write is reported without throwing and writes no incoming items', async t => {
   const repo = gitRepo()
   seedCatalog(repo, [makeItem('fresh-item', 'Fresh item', daysAgo(1))])
   const catalogBefore = fs.readFileSync(catalogFile(repo), 'utf8')
@@ -902,15 +903,16 @@ test('a failed final active write returns a refusal without throwing and writes 
   let result
   try { result = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }]) }
   finally { restore() }
-  assert.ok(result.archive.problem.includes(catalogFile(repo)), `problem names the failing catalog path: ${result.archive.problem}`)
-  assert.ok(result.archive.problem.includes('simulated rename failure'), `problem names the cause: ${result.archive.problem}`)
+  assert.ok(result.problems.some(problem => problem.includes(catalogFile(repo))), `a problem names the failing catalog path: ${result.problems}`)
+  assert.ok(result.problems.some(problem => problem.includes('simulated rename failure')), `a problem names the cause: ${result.problems}`)
   assert.deepEqual(result.archive.moved, [])
   assert.deepEqual(result.items, [])
+  assert.equal(result.written, false)
   assert.equal(fs.readFileSync(catalogFile(repo), 'utf8'), catalogBefore, 'active catalog is byte-equal, no incoming item is written')
   assert.equal(fs.existsSync(archiveFileOf(repo)), false, 'no archive file is written')
 })
 
-test('a failed final active write after a successful archive pass returns a refusal and keeps the durable archive move', async t => {
+test('a failed final active write after a successful archive pass is reported and keeps the durable archive move', async t => {
   const repo = gitRepo()
   const stale = makeItem('old-item', 'Old item', daysAgo(3), { command: 'npm test' })
   seedCatalog(repo, [stale])
@@ -919,8 +921,8 @@ test('a failed final active write after a successful archive pass returns a refu
   let result
   try { result = await registerItems(repo, [{ name: 'Incoming', proves: 'Incoming.' }]) }
   finally { restore() }
-  assert.ok(result.archive.problem.includes(catalogFile(repo)), `problem names the failing catalog path: ${result.archive.problem}`)
-  assert.ok(result.archive.problem.includes('simulated rename failure'), `problem names the cause: ${result.archive.problem}`)
+  assert.ok(result.problems.some(problem => problem.includes(catalogFile(repo))), `a problem names the failing catalog path: ${result.problems}`)
+  assert.ok(result.problems.some(problem => problem.includes('simulated rename failure')), `a problem names the cause: ${result.problems}`)
   assert.deepEqual(result.items, [])
   assert.deepEqual(readArchived(repo), [stale], 'the archive pass move stays durable')
   assert.deepEqual(readActive(repo), [], 'the active catalog holds no incoming item after the failed final write')

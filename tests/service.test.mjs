@@ -717,24 +717,20 @@ test('attest stores mine and not-mine claims and item states, and status shows t
   assert.ok(lines.includes('Status: complete'))
 })
 
-test('attest refuses an unknown path, an unknown item, an unseen root, and a retired key, and changes nothing', async t => {
+test('attest warns about an unknown path, an unknown item, and a retired key, and accepts an unseen root', async t => {
   const { session, svc, a } = await attestFixture(t)
   const unseen = attestRepo()
-  const before = JSON.stringify(await svc.repositoryReport(a))
-  const refusals = [
-    [attestArgs(session, { claims: [{ path: 'missing.js', decision: 'mine' }] }), /missing\.js is not a changed file of this repository/],
-    [attestArgs(session, { items: [{ id: 'nope', state: 'passed' }] }), /nope is not an item in this repository's catalog/],
-    [attestArgs(unseen, { claims: [] }), /is not a repository this session has changed/],
-    [attestArgs(session, { acceptance_criteria: [{ criterion: 'x', evidence: 'y' }] }), /Unknown argument: acceptance_criteria\./],
-  ]
-  for (const [args, expected] of refusals) {
-    await assert.rejects(svc.__tool.execute(args, execOf(a)), error => {
-      assert.match(error.message, expected)
-      assert.match(error.message, /Nothing was changed\./)
-      return true
-    })
-  }
-  assert.equal(JSON.stringify(await svc.repositoryReport(a)), before, 'a refused attest changes no claim, item state, or attestation')
+  const unknownPath = await svc.__tool.execute(attestArgs(session, { claims: [{ path: 'missing.js', decision: 'mine' }] }), execOf(a))
+  assert.equal(unknownPath.pass, false, 'the claim was left out, so the call is not a pass')
+  assert.ok(unknownPath.blockers.some(problem => /missing\.js is not a changed file of this repository/.test(problem)), unknownPath.blockers.join('\n'))
+  const unknownItem = await svc.__tool.execute(attestArgs(session, { items: [{ id: 'nope', state: 'passed' }] }), execOf(a))
+  assert.equal(unknownItem.pass, false, 'the item state was left out, so the call is not a pass')
+  assert.ok(unknownItem.blockers.some(problem => /nope is not an item in this repository's catalog/.test(problem)), unknownItem.blockers.join('\n'))
+  const unseenResult = await svc.__tool.execute(attestArgs(unseen, { claims: [] }), execOf(a))
+  assert.equal(unseenResult.pass, true, 'an unseen root is attested as a repository with no changed file')
+  assert.ok(!(await svc.repositoryReport(a)).repositories.some(repo => repo.root === unseen), 'nothing was recorded for a root with no changed file')
+  const retired = await svc.__tool.execute(attestArgs(session, { acceptance_criteria: [{ criterion: 'x', evidence: 'y' }] }), execOf(a))
+  assert.match(retired.markdown, /Unknown argument: acceptance_criteria\./, 'the retired key is named as a warning')
 })
 
 test('a valid but incomplete attest is stored and returns its problems', async t => {
@@ -779,41 +775,34 @@ test('an unreadable nested repository elsewhere in the session does not block at
   assert.deepEqual(result.blockers, [])
 })
 
-test('a refused attest changes nothing, even when a newer turn record is pending', async t => {
+test('an attest over an unseen root or an unfiled path applies what it can and leaves the pending turn for the next read', async t => {
   const { session, svc, a, summaries } = await attestFixture(t)
   assert.equal((await svc.__tool.execute(completeAttest(session), execOf(a))).pass, true)
   fs.writeFileSync(path.join(session, 'other.js'), 'x\n')
   announceTurn(svc, a, summaries, 2, session, ['other.js'])
-  const before = JSON.stringify(svc.repositories.repositories(a.id))
-  const refusals = [
-    [attestArgs(attestRepo(), { claims: [] }), /is not a repository this session has changed/],
-    [attestArgs(session, { claims: [{ path: 'missing.js', decision: 'mine' }] }), /missing\.js is not a changed file of this repository/],
-  ]
-  for (const [args, expected] of refusals) {
-    await assert.rejects(svc.__tool.execute(args, execOf(a)), error => {
-      assert.match(error.message, expected)
-      assert.match(error.message, /Nothing was changed\./)
-      return true
-    })
-  }
-  assert.equal(JSON.stringify(svc.repositories.repositories(a.id)), before, 'a refused attest changes no claim, item state, or attestation')
+  const unseen = await svc.__tool.execute(attestArgs(attestRepo(), { claims: [] }), execOf(a))
+  assert.equal(unseen.pass, true, 'the unseen root is accepted instead of refused')
+  const unfiled = await svc.__tool.execute(attestArgs(session, { claims: [{ path: 'missing.js', decision: 'mine' }] }), execOf(a))
+  assert.equal(unfiled.pass, false, 'the unfiled claim is reported')
+  assert.ok(unfiled.blockers.some(problem => /missing\.js is not a changed file/.test(problem)), unfiled.blockers.join('\n'))
   const lines = await linesOf(svc, a)
   assert.ok(lines.includes(`- ${path.join(session, 'other.js')} (unclaimed, unreviewed)`), 'the pending turn is filed by the next read')
-  assert.ok(lines.includes('Attestation: stale'), 'the next read drops the attestation, since a changed file reopens the repository')
+  assert.ok(lines.some(line => line.startsWith('- Unclaimed changed files:')), `status names the new file as an obligation: ${lines.join('\n')}`)
 })
 
-test('a refused register changes no claim, item state, or attestation, even when a newer turn record is pending', async t => {
+test('a register into another root writes there and leaves this session catalog alone', async t => {
   const { session, svc, a, summaries } = await attestFixture(t)
   assert.equal((await svc.__tool.execute(completeAttest(session), execOf(a))).pass, true)
   fs.writeFileSync(path.join(session, 'other.js'), 'x\n')
   announceTurn(svc, a, summaries, 2, session, ['other.js'])
-  const before = JSON.stringify(svc.repositories.repositories(a.id))
-  await assert.rejects(svc.__tool.execute({ action: 'register', repository_root: attestRepo(), items: [{ name: 'Other', proves: 'other.js sets value' }] }, execOf(a)), error => {
-    assert.match(error.message, /register refused/)
-    assert.match(error.message, /Nothing was written\./)
-    return true
-  })
-  assert.equal(JSON.stringify(svc.repositories.repositories(a.id)), before, 'a refused register changes no claim, item state, or attestation')
+  const sessionCatalog = path.join(session, '.dsh', 'verification.json')
+  const beforeCatalog = fs.readFileSync(sessionCatalog, 'utf8')
+  const other = attestRepo()
+  const registered = await svc.__tool.execute({ action: 'register', repository_root: other, items: [{ name: 'Other', proves: 'other.js sets value' }] }, execOf(a))
+  assert.equal(registered.registered.written, true, 'the other root is written, never refused')
+  assert.equal(fs.readFileSync(sessionCatalog, 'utf8'), beforeCatalog, 'the session catalog is untouched')
+  const catalog = JSON.parse(fs.readFileSync(path.join(other, '.dsh', 'verification.json'), 'utf8'))
+  assert.deepEqual(catalog.items.map(item => item.name), ['Other'], 'the other root carries its new item')
 })
 
 test('a later attest that names only items replaces the reviewed list and docs check, and keeps the claims it does not name', async t => {
@@ -1197,11 +1186,19 @@ test('T4 attest accepts harmless extra item fields with a warning naming them', 
   assert.ok(result.markdown.includes('- unit: Unit | passed'), 'the item state still counts')
 })
 
-test('T4 unknown item keys stay refused even while harmless extras warn', async t => {
+test('T4 an unknown item key is dropped with a warning while the item state still applies', async t => {
   const { session, svc, a } = await attestFixture(t, ['app.js'])
-  await assert.rejects(svc.__tool.execute(attestArgs(session, {
-    claims: [], items: [{ id: 'unit', state: 'passed', bogus: true }],
-  }), execOf(a)), /items\[0\] has an unknown key: bogus\./)
+  const result = await svc.__tool.execute(attestArgs(session, {
+    claims: [{ path: 'app.js', decision: 'mine' }],
+    reviewed_code_files: ['app.js'],
+    demonstrated_files: [{ path: 'app.js', note: 'ran the fixture' }],
+    items: [{ id: 'unit', state: 'passed', bogus: true }],
+  }), execOf(a))
+  const warning = result.markdown.split('\n').find(line => line.startsWith('Warning:'))
+  assert.ok(warning, `a warning line is present: ${result.markdown}`)
+  assert.match(warning, /items\[0\] has an unknown key: bogus\./)
+  assert.equal(result.pass, true, `the item state still counts: ${result.markdown}`)
+  assert.ok(result.markdown.includes('- unit: Unit | passed'), 'the item state is stored')
 })
 
 test('T4 the tool advertises verbose while status and report commands stay compact', async t => {

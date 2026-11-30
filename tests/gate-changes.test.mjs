@@ -630,11 +630,14 @@ test('an attest during a first nested HEAD read failure binds nothing, and one a
     }
 
     announce(svc, 'session-1', 5, 80, [file('nested')], repo)
-    await assert.rejects(svc.attest(agent, attestation), /Nested repository nested has no readable HEAD yet, so nothing is attested/)
-    // The refused call bound nothing: the child repository is listed with no attestation.
+    const partial = await svc.attest(agent, attestation)
+    assert.equal(partial.pass, false, 'the attest during the HEAD read failure is not a pass')
+    assert.match(partial.markdown, /Nested repository nested has no readable HEAD yet/, 'the warning names the nested HEAD')
+    // The claim is recorded; the review and the demonstration are not, because the placeholder identity cannot be verified.
     const refused = await svc.repositoryReport(agent)
     const childEntry = refused.repositories.find(repository => repository.root === child)
-    assert.equal(childEntry?.attestation, null, 'a refused attest must bind nothing to the placeholder identity')
+    assert.equal(childEntry?.files[0].claim, 'mine', 'the claim is recorded')
+    assert.equal(childEntry?.files[0].reviewed, false, 'the review is not recorded over an unreadable identity')
 
     fs.writeFileSync(headFile, savedHead)
     writeUnitCatalog(child)
@@ -876,51 +879,46 @@ test('T2 before_commit keeps a path with an uncommitted change', async t => {
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
-test('T2 before_commit refuses an unresolvable commit name by name', async t => {
+test('T2 before_commit names an unresolvable commit and records what it can', async t => {
   const { repo } = historyRepo(t)
   const svc = service()
   try {
     const agent = agentFor(repo)
     await fileAndClaimMine(svc, agent, repo)
-    await assert.rejects(
-      svc.attest(agent, { action: 'attest', repository_root: repo, claims: [{ before_commit: 'no-such-commit-xyz', decision: 'not-mine' }] }),
-      /no-such-commit-xyz/,
-      'the refusal names the commit input',
-    )
+    const result = await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [{ before_commit: 'no-such-commit-xyz', decision: 'not-mine' }] })
+    assert.equal(result.pass, false, 'an unresolvable batch name is not a pass')
+    assert.ok(result.problems.some(problem => problem.includes('no-such-commit-xyz')), `the problem names the commit input: ${JSON.stringify(result.problems)}`)
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
-test('T2 before_commit refuses an unreadable history naming the repository', async t => {
+test('T2 before_commit names an unreadable history and the repository', async t => {
   const { repo, before } = historyRepo(t)
   const svc = service()
   try {
     const agent = agentFor(repo)
     await fileAndClaimMine(svc, agent, repo)
     fs.writeFileSync(path.join(repo, '.git', 'HEAD'), 'ref: refs/heads/missing-for-test\n')
-    let message = ''
-    try {
-      await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [{ before_commit: before, decision: 'not-mine' }] })
-    } catch (error) { message = error.message }
-    assert.ok(message.includes(repo), `the refusal must name the repository ${repo}, got: ${message}`)
-    assert.match(message, /history/i, 'the refusal says the history could not be read')
+    const result = await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [{ before_commit: before, decision: 'not-mine' }] })
+    const message = result.problems.join('\n')
+    assert.ok(message.includes(repo), `the problem must name the repository ${repo}, got: ${message}`)
+    assert.match(message, /history/i, 'the problem says the history could not be read')
+    assert.equal(result.pass, false, 'an unreadable history is not a pass')
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
-test('T2 a refused before_commit batch writes nothing', async t => {
+test('T2 a batch with one unresolvable name still applies its valid entry', async t => {
   const { repo, before } = historyRepo(t)
   const svc = service()
   try {
     const agent = agentFor(repo)
     await fileAndClaimMine(svc, agent, repo)
-    let refused = ''
-    try {
-      await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [
-        { before_commit: before, decision: 'not-mine' },
-        { before_commit: 'no-such-commit-xyz', decision: 'not-mine' },
-      ] })
-    } catch (error) { refused = error.message }
-    assert.equal(claimByPath(svc, agent)['old.js'], 'mine', 'the valid entry in a refused batch writes no clearing')
-    assert.match(refused, /no-such-commit-xyz/, 'the second entry refuses the batch by name')
+    const result = await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [
+      { before_commit: before, decision: 'not-mine' },
+      { before_commit: 'no-such-commit-xyz', decision: 'not-mine' },
+    ] })
+    assert.equal(claimByPath(svc, agent)['old.js'], 'not-mine', 'the valid entry clears its path')
+    assert.ok(result.problems.some(problem => problem.includes('no-such-commit-xyz')), 'the unresolvable entry is named')
+    assert.equal(result.pass, false, 'the dropped entry keeps the call from reporting a pass')
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
@@ -933,11 +931,9 @@ test('T2 a before_commit decision other than not-mine is refused with the value 
   try {
     const svc = service()
     try {
-      let message = ''
-      try {
-        await svc.attest(agentFor(process.cwd()), { action: 'attest', repository_root: process.cwd(), claims: [{ before_commit: 'abc123', decision: 'maybe' }] })
-      } catch (error) { message = error.message }
-      assert.ok(message.includes('"maybe"'), `the end-to-end refusal must name the quoted decision value: ${message}`)
+      const result = await svc.attest(agentFor(process.cwd()), { action: 'attest', repository_root: process.cwd(), claims: [{ before_commit: 'abc123', decision: 'maybe' }] })
+      assert.equal(result.pass, false, 'the dropped claim keeps the call from reporting a pass')
+      assert.ok(result.markdown.includes('"maybe"'), `the end-to-end warning must name the quoted decision value: ${result.markdown}`)
     } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
     const oneOf = registered.parameters.properties.claims.items.oneOf
     const batch = oneOf.find(variant => variant.properties?.before_commit)
@@ -962,7 +958,7 @@ test('T2 claims validate key presence and agree with the published oneOf schema'
   const whitespaceCommit = attestSchemaErrors({ repository_root: process.cwd(), claims: [{ before_commit: '   ', decision: 'not-mine' }] })
   assert.ok(whitespaceCommit.some(error => error.includes('before_commit must be a non-empty string')), `a whitespace-only before_commit must be refused by the handler: ${whitespaceCommit.join('; ')}`)
   const whitespaceRoot = attestSchemaErrors({ repository_root: '   ', claims: [] })
-  assert.ok(whitespaceRoot.some(error => error.includes('repository_root is required')), `a whitespace-only repository_root must be refused by the handler: ${whitespaceRoot.join('; ')}`)
+  assert.ok(whitespaceRoot.some(error => error.includes('repository_root is missing, so the session workspace root was used')), `a whitespace-only repository_root must warn about the workspace fallback: ${whitespaceRoot.join('; ')}`)
   const whitespaceAdopted = attestSchemaErrors({ repository_root: process.cwd(), adopted_files: ['   '] })
   assert.ok(whitespaceAdopted.some(error => error.includes('adopted_files must be an array of non-empty paths')), `a whitespace-only adopted file must be refused by the handler: ${whitespaceAdopted.join('; ')}`)
   const { registered, dir } = toolService()
@@ -1004,16 +1000,11 @@ test('T2 claims validate key presence and agree with the published oneOf schema'
     const repo = tempRepo(t)
     const agent = agentFor(repo)
     const exec = { agent, signal: new AbortController().signal }
-    await assert.rejects(
-      registered.execute({ action: 'register', repository_root: repo, items: [{ name: '   ', proves: 'It works.' }] }, exec),
-      /items\[0\]\.name is required, and it is empty\./,
-      'the register handler refuses a whitespace-only item name',
-    )
-    await assert.rejects(
-      registered.execute({ action: 'register', repository_root: repo, items: [{ name: 'Unit', proves: '   ' }] }, exec),
-      /items\[0\]\.proves is required, and it is empty\./,
-      'the register handler refuses a whitespace-only item proves',
-    )
+    const blankName = await registered.execute({ action: 'register', repository_root: repo, items: [{ name: '   ', proves: 'It works.' }] }, exec)
+    assert.ok(blankName.registered.problems.some(problem => /items\[0\]\.name is required, and it is empty\./.test(problem)), `the register handler reports a whitespace-only item name: ${JSON.stringify(blankName.registered.problems)}`)
+    assert.equal(blankName.registered.written, false, 'the invalid item writes no catalog')
+    const blankProves = await registered.execute({ action: 'register', repository_root: repo, items: [{ name: 'Unit', proves: '   ' }] }, exec)
+    assert.ok(blankProves.registered.problems.some(problem => /items\[0\]\.proves is required, and it is empty\./.test(problem)), `the register handler reports a whitespace-only item proves: ${JSON.stringify(blankProves.registered.problems)}`)
     await registered.execute({ action: 'register', repository_root: repo, items: [{ name: 'Unit', proves: 'It works.', command: '   ' }] }, exec)
     const stored = JSON.parse(fs.readFileSync(path.join(repo, '.dsh', 'verification.json'), 'utf8'))
     assert.equal(Object.hasOwn(stored.items[0], 'command'), false, 'the register handler drops a whitespace-only command')
@@ -1041,44 +1032,40 @@ test('T2 before_commit keeps a path committed after the named commit', async t =
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
-test('T2 a batch entry over a path explicitly claimed in one call is refused by name with nothing written', async t => {
+test('T2 a batch entry over a path explicitly claimed in one call is named as ambiguous, and the explicit claim wins', async t => {
   const { repo, before } = historyRepo(t)
   const svc = service()
   try {
     const agent = agentFor(repo)
     await fileAndClaimMine(svc, agent, repo)
-    let message = ''
-    try {
-      await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [
-        { path: 'old.js', decision: 'mine' },
-        { before_commit: before, decision: 'not-mine' },
-      ] })
-    } catch (error) { message = error.message }
-    assert.match(message, /old\.js/, `the refusal names the shared path: ${message}`)
-    assert.match(message, /ambiguous/, 'the refusal names the ambiguity class')
+    const result = await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [
+      { path: 'old.js', decision: 'mine' },
+      { before_commit: before, decision: 'not-mine' },
+    ] })
+    const message = result.problems.join('\n')
+    assert.match(message, /old\.js/, `the problem names the shared path: ${message}`)
+    assert.match(message, /ambiguous/, 'the problem names the ambiguity class')
     const claims = claimByPath(svc, agent)
-    assert.equal(claims['old.js'], 'mine', 'the explicit claim keeps its ledger place')
+    assert.equal(claims['old.js'], 'mine', 'the explicit claim wins over the batch entry')
     assert.equal(claims['at.js'], 'mine', 'the untouched path is unchanged')
     assert.equal(claims['later.js'], 'mine', 'the untouched path is unchanged')
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
-test('T2 every unresolvable before_commit name appears in one refusal', async t => {
+test('T2 every unresolvable before_commit name appears in one report', async t => {
   const { repo } = historyRepo(t)
   const svc = service()
   try {
     const agent = agentFor(repo)
     await fileAndClaimMine(svc, agent, repo)
-    let message = ''
-    try {
-      await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [
-        { before_commit: 'nope1', decision: 'not-mine' },
-        { before_commit: 'nope2', decision: 'not-mine' },
-      ] })
-    } catch (error) { message = error.message }
+    const result = await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [
+      { before_commit: 'nope1', decision: 'not-mine' },
+      { before_commit: 'nope2', decision: 'not-mine' },
+    ] })
+    const message = result.problems.join('\n')
     assert.match(message, /nope1/, 'the first unresolvable name is named')
-    assert.match(message, /nope2/, 'the second unresolvable name is named in the same refusal')
-    assert.equal(claimByPath(svc, agent)['old.js'], 'mine', 'nothing is cleared by the refused batch')
+    assert.match(message, /nope2/, 'the second unresolvable name is named in the same report')
+    assert.equal(claimByPath(svc, agent)['old.js'], 'mine', 'nothing is cleared by the dropped batch')
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
@@ -1131,12 +1118,11 @@ test('T2 before_commit refuses an unreadable per-path history naming the reposit
     fs.chmodSync(objectPath, 0o000)
     git(repo, ['rev-list', '--max-count=1', 'HEAD'])
     assert.throws(() => git(repo, ['log', '-1', '--format=%H', '--', 'sub/x.js']), 'precondition: the sub path log fails while HEAD still reads')
-    let message = ''
-    try { await svc.attest(agent, { ...batchClear(before), repository_root: repo }) }
-    catch (error) { message = error.message }
-    assert.ok(message.includes(repo), `the refusal must name the repository: ${message}`)
-    assert.match(message, /sub\/x\.js/, 'the refusal names the path whose history failed')
-    assert.match(message, /history/i, 'the refusal names the unreadable history')
+    const result = await svc.attest(agent, { ...batchClear(before), repository_root: repo })
+    const message = result.problems.join('\n')
+    assert.ok(message.includes(repo), `the problem must name the repository: ${message}`)
+    assert.match(message, /sub\/x\.js/, 'the problem names the path whose history failed')
+    assert.match(message, /history/i, 'the problem names the unreadable history')
     assert.equal(claimByPath(svc, agent)['old.js'], 'mine', 'nothing is cleared when one path is unreadable')
     fs.chmodSync(objectPath, 0o644)
     restored = true
@@ -1161,12 +1147,11 @@ test('T2 before_commit refuses an unreadable uncommitted state naming the path, 
     assert.throws(() => git(repo, ['status', '--porcelain=v1', '--', 'old.js']), 'precondition: status fails while the index is unreadable')
     git(repo, ['log', '-1', '--format=%H', '--', 'old.js'])
     git(repo, ['rev-list', '--max-count=1', 'HEAD'])
-    let message = ''
-    try { await svc.attest(agent, { ...batchClear(before), repository_root: repo }) }
-    catch (error) { message = error.message }
-    assert.ok(message.includes(repo), `the refusal must name the repository: ${message}`)
-    assert.match(message, /Cannot read the uncommitted state of (old|at)\.js in /, `the refusal names a relative path of an unreadable status: ${message}`)
-    assert.ok(message.includes(before), `the refusal must name the before_commit input: ${message}`)
+    const result = await svc.attest(agent, { ...batchClear(before), repository_root: repo })
+    const message = result.problems.join('\n')
+    assert.ok(message.includes(repo), `the problem must name the repository: ${message}`)
+    assert.match(message, /Cannot read the uncommitted state of (old|at)\.js in /, `the problem names a relative path of an unreadable status: ${message}`)
+    assert.ok(message.includes(before), `the problem must name the before_commit input: ${message}`)
     assert.equal(claimByPath(svc, agent)['old.js'], 'mine', 'nothing is cleared when the uncommitted state is unreadable')
     fs.chmodSync(indexPath, 0o644)
     restored = true
@@ -1188,11 +1173,10 @@ test('T2 before_commit refuses a merge-base error other than the not-ancestor an
     const agent = agentFor(repo)
     await fileAndClaimMine(svc, agent, repo)
     process.env.PATH = `${shimDir}:${originalPath}`
-    let message = ''
-    try { await svc.attest(agent, { ...batchClear(before), repository_root: repo }) }
-    catch (error) { message = error.message }
-    assert.ok(message.includes(repo), `the refusal must name the repository: ${message}`)
-    assert.match(message, /compare the history of [^ ]+\.js with before_commit/, 'the refusal names the path whose ancestry could not be read')
+    const result = await svc.attest(agent, { ...batchClear(before), repository_root: repo })
+    const message = result.problems.join('\n')
+    assert.ok(message.includes(repo), `the problem must name the repository: ${message}`)
+    assert.match(message, /compare the history of [^ ]+\.js with before_commit/, 'the problem names the path whose ancestry could not be read')
     assert.equal(claimByPath(svc, agent)['old.js'], 'mine', 'nothing is cleared when ancestry is unreadable')
   } finally {
     process.env.PATH = originalPath

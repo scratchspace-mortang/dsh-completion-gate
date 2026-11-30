@@ -8,16 +8,18 @@ import { CompletionGateService } from '../lib/index.js'
 import { gitRootOf } from '../lib/repositories.js'
 import { userMessage } from './user-message.mjs'
 
-// Refusal wording and retention naming (ticket kxeh): an unfiled path in an
-// attest refusal names the condition, the next action (the claim route for a
-// review, demonstration, or adoption entry over a path the claim route can
-// file, namely a file on disk or a tracked deletion; a plain statement that no
-// action helps for a claim, which already tried that route, and for such an
-// entry over a typo name the claim route cannot file either), and never
-// suggests touching a file to force a record. A record loss the gate cannot detect may
-// be present in any status render, so every render qualifies coverage rather
-// than reading the filed set as complete; a known child record loss is named
-// in status as a warning. Filed paths keep their existing behavior.
+// Advisory attest wording (ticket v88d): the gate never refuses a model's own
+// attest, so a call that names something the repository does not hold reports
+// it in the problems it returns and applies every other entry. An unfiled path
+// names the condition and the next action (the claim route for a review,
+// demonstration, or adoption entry over a path the claim route can file, namely
+// a file on disk or a tracked deletion; a plain statement that no action helps
+// for a claim, which already tried that route, and for such an entry over a typo
+// name the claim route cannot file either), and never suggests touching a file
+// to force a record. A record loss the gate cannot detect may be present in any
+// status render, so every render qualifies coverage rather than reading the
+// filed set as complete; a known child record loss is named in status as a
+// warning. Filed paths keep their existing behavior.
 const workRoot = path.join(os.homedir(), 'Trash', '3t34-tests')
 
 function makeWorkDir(prefix) {
@@ -105,31 +107,32 @@ function announceParentTurn(svc, parent, turn, files, cwd, calls = files.map(ent
   svc.publish(parent, 'turn/end', { turn })
 }
 
-// An unfiled path: the refusal names the condition (no filed record), the
+// An unfiled path: the problem names the condition (no filed record), the
 // next action (check the spelling and the path), and a plain statement that
 // no action helps; it never suggests touching a file to force a record.
-test('an unfiled path refusal names the condition, the next action, and that no action helps', async t => {
+test('an unfiled path names the condition, the next action, and that no action helps', async t => {
   const repo = tempRepo()
   const svc = service()
   t.after(() => cleanupService(svc))
   const parent = parentOf(repo)
   const agent = agentFor(repo, parent.id)
-  const error = await svc.attest(agent, {
+  const result = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     claims: [{ path: 'missing.js', decision: 'mine' }],
-  }).then(() => null, e => e)
-  assert.ok(error, 'an unfiled path must refuse the attest')
-  const message = error.message
-  assert.match(message, /missing\.js is not a changed file of this repository\./, 'the refusal still names the path as unfiled')
-  assert.match(message, /No filed record names it/, 'the refusal names the condition: no filed record names the path')
-  assert.match(message, /Check the spelling and the path/, 'the refusal names the next action')
-  assert.match(message, /editing the file will not create a filed record, and no action on this path helps/, 'the refusal states plainly that no action helps')
-  assert.doesNotMatch(message, /touch/i, 'the refusal never suggests touching a file')
-  assert.doesNotMatch(message, /edit the file to/i, 'the refusal never suggests editing the file to force a record')
+  })
+  assert.equal(result.pass, false, 'a dropped claim is not a pass')
+  const message = result.problems.join('\n')
+  assert.match(message, /missing\.js is not a changed file of this repository\./, 'the problem names the path as unfiled')
+  assert.match(message, /No filed record names it/, 'the problem names the condition: no filed record names the path')
+  assert.match(message, /Check the spelling and the path/, 'the problem names the next action')
+  assert.match(message, /editing the file will not create a filed record, and no action on this path helps/, 'the problem states plainly that no action helps')
+  assert.doesNotMatch(message, /touch/i, 'the message never suggests touching a file')
+  assert.doesNotMatch(message, /edit the file to/i, 'the message never suggests editing the file to force a record')
+  assert.match(result.markdown, /Warning: .*missing\.js/, 'the tool result carries the same text as a warning')
 })
 
 // Filed paths are unchanged: a filed path still attests to complete.
-test('a filed path still attests to complete after the refusal wording change', async t => {
+test('a filed path still attests to complete under the advisory wording', async t => {
   const repo = tempRepo()
   const svc = service()
   t.after(() => cleanupService(svc))
@@ -207,28 +210,28 @@ test('a status with no observable record qualifies coverage as a plain notice', 
   assert.doesNotMatch(status.markdown, /Warning:/, 'the caveat is a notice, not an alarm')
 })
 
-// A review-only attest refusal must name the claim route as the next action:
-// the same attest carrying claims files the path and passes, so "no action
-// helps" would contradict the legitimate route.
-test('a review-only refusal names the claim route, and the claim-carrying attest passes', async t => {
+// A review-only attest over an unfiled path must name the claim route as the
+// next action: the same attest carrying claims files the path and passes, so
+// "no action helps" would contradict the legitimate route.
+test('a review-only attest names the claim route, and the claim-carrying attest passes', async t => {
   const repo = tempRepo()
   const svc = service()
   t.after(() => cleanupService(svc))
   const parent = parentOf(repo)
   const agent = agentFor(repo, parent.id)
   await svc.register(agent, { repository_root: repo, items: [{ name: 'Unit', proves: 'app.js sets value' }] })
-  const refusal = await svc.attest(agent, {
+  const reviewOnly = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     reviewed_code_files: ['app.js'],
-  }).then(() => null, e => e)
-  assert.ok(refusal, 'a review-only attest over an unfiled path must refuse')
-  const message = refusal.message
-  assert.match(message, /app\.js is not a changed file of this repository\./, 'the refusal still names the path as unfiled')
-  assert.match(message, /No filed record names it/, 'the refusal names the condition')
-  assert.match(message, /Add it to claims instead/, 'the refusal names the claim route as the next action')
-  assert.match(message, /mine or not-mine/, 'the refusal names the decision to claim with')
-  assert.doesNotMatch(message, /no action on this path helps/, 'the refusal never denies the claim route')
-  assert.doesNotMatch(message, /touch/i, 'the refusal never suggests touching a file')
+  })
+  assert.equal(reviewOnly.pass, false, 'a review over an unfiled path is not a pass')
+  const message = reviewOnly.problems.join('\n')
+  assert.match(message, /app\.js is not a changed file of this repository\./, 'the problem names the path as unfiled')
+  assert.match(message, /No filed record names it/, 'the problem names the condition')
+  assert.match(message, /Add it to claims instead/, 'the problem names the claim route as the next action')
+  assert.match(message, /mine or not-mine/, 'the problem names the decision to claim with')
+  assert.doesNotMatch(message, /no action on this path helps/, 'the problem never denies the claim route')
+  assert.doesNotMatch(message, /touch/i, 'the problem never suggests touching a file')
   const accepted = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     claims: [{ path: 'app.js', decision: 'mine' }],
@@ -244,7 +247,7 @@ test('a review-only refusal names the claim route, and the claim-carrying attest
 // A review, demonstration, or adoption entry over an existing file in another
 // repository must not promise the claim route against the selected root: the
 // claim route files under the owning root, so a claim against the selected
-// root still refuses. The refusal names the owning root as the correct
+// root is reported instead. The problem names the owning root as the correct
 // target, and an attest against that root files and completes the file.
 test('a cross-repository entry names the owning root instead of promising the claim route', async t => {
   const repo = tempRepo()
@@ -261,27 +264,27 @@ test('a cross-repository entry names the owning root instead of promising the cl
     { adopted_files: [otherFile] },
   ]
   for (const extra of entryArgs) {
-    const refusal = await svc.attest(agent, {
+    const dropped = await svc.attest(agent, {
       action: 'attest', repository_root: repo, ...extra,
-    }).then(() => null, e => e)
-    assert.ok(refusal, `a cross-repository entry must refuse: ${JSON.stringify(extra)}`)
-    const message = refusal.message
-    assert.match(message, /is not a changed file of this repository\./, 'the refusal still names the path as unfiled')
-    assert.match(message, /No filed record names it/, 'the refusal names the condition')
-    assert.ok(message.includes(other), `the refusal names the owning root ${other}: ${message}`)
-    assert.match(message, /claim against this repository cannot file it/, 'the refusal states a claim against the selected root cannot file it')
-    assert.match(message, /attest against/, 'the refusal names the correct target')
-    assert.doesNotMatch(message, /Add it to claims instead/, 'the refusal never promises the claim route against the selected root')
-    assert.doesNotMatch(message, /a claim is the route that files it/, 'the refusal never calls the claim route the filing route')
+    })
+    assert.equal(dropped.pass, false, `a cross-repository entry is not applied: ${JSON.stringify(extra)}`)
+    const message = dropped.problems.join('\n')
+    assert.match(message, /is not a changed file of this repository\./, 'the problem names the path as unfiled')
+    assert.match(message, /No filed record names it/, 'the problem names the condition')
+    assert.ok(message.includes(other), `the problem names the owning root ${other}: ${message}`)
+    assert.match(message, /claim against this repository cannot file it/, 'the problem states a claim against the selected root cannot file it')
+    assert.match(message, /attest against/, 'the problem names the correct target')
+    assert.doesNotMatch(message, /Add it to claims instead/, 'the problem never promises the claim route against the selected root')
+    assert.doesNotMatch(message, /a claim is the route that files it/, 'the problem never calls the claim route the filing route')
   }
-  const claimRefusal = await svc.attest(agent, {
+  const claimDropped = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     claims: [{ path: otherFile, decision: 'mine' }],
     reviewed_code_files: [otherFile],
     demonstrated_files: [{ path: otherFile, note: 'ran the fixture' }],
-  }).then(() => null, e => e)
-  assert.ok(claimRefusal, 'a claim against the selected root over a foreign file must refuse')
-  assert.ok(claimRefusal.message.includes(other), `the claim refusal names the owning root: ${claimRefusal.message}`)
+  })
+  assert.equal(claimDropped.pass, false, 'a claim against the selected root over a foreign file is not applied')
+  assert.ok(claimDropped.problems.join('\n').includes(other), `the problem names the owning root: ${claimDropped.problems.join('\n')}`)
   const accepted = await svc.attest(agent, {
     action: 'attest', repository_root: other,
     claims: [{ path: otherFile, decision: 'mine' }],
@@ -295,33 +298,35 @@ test('a cross-repository entry names the owning root instead of promising the cl
 // A review-only refusal over a typo name (no file on disk, never tracked) must
 // not promise the claim route, because the claim route refuses that name too
 // (stagedAttest skips a missing name git never tracked). It takes the same
-// no-action wording a claim takes, so the two refusals no longer contradict.
-test('a review-only refusal over a nonexistent untracked path does not promise the claim route', async t => {
+// no-action wording a claim takes, so the two messages no longer contradict.
+test('a review-only attest over a nonexistent untracked path names the typo and records nothing', async t => {
   const repo = tempRepo()
   const svc = service()
   t.after(() => cleanupService(svc))
   const parent = parentOf(repo)
   const agent = agentFor(repo, parent.id)
-  const refusal = await svc.attest(agent, {
+  const dropped = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     reviewed_code_files: ['missing.js'],
-  }).then(() => null, e => e)
-  assert.ok(refusal, 'a review-only attest over a typo name must refuse')
-  const message = refusal.message
-  assert.match(message, /missing\.js is not a changed file of this repository\./, 'the refusal still names the path as unfiled')
-  assert.match(message, /No filed record names it/, 'the refusal names the condition')
-  assert.match(message, /Check the spelling and the path/, 'the refusal names the next action')
-  assert.match(message, /no action on this path helps/, 'the refusal states plainly that no action helps')
-  assert.doesNotMatch(message, /Add it to claims instead/, 'the refusal never promises the claim route it cannot keep')
-  assert.doesNotMatch(message, /a claim is the route that files it/, 'the refusal never calls the claim route the filing route')
-  assert.doesNotMatch(message, /touch/i, 'the refusal never suggests touching a file')
+  })
+  assert.equal(dropped.pass, false, 'the review of a typo name is not applied')
+  const message = dropped.problems.join('\n')
+  assert.match(message, /missing\.js is not a changed file of this repository\./, 'the problem names the path as unfiled')
+  assert.match(message, /No filed record names it/, 'the problem names the condition')
+  assert.match(message, /Check the spelling and the path/, 'the problem names the next action')
+  assert.match(message, /no action on this path helps/, 'the problem states plainly that no action helps')
+  assert.doesNotMatch(message, /Add it to claims instead/, 'the problem never promises the claim route it cannot keep')
+  assert.doesNotMatch(message, /a claim is the route that files it/, 'the problem never calls the claim route the filing route')
+  assert.doesNotMatch(message, /touch/i, 'the problem never suggests touching a file')
+  assert.match(dropped.markdown, /Warning: /, 'the tool result carries the problem as a warning line')
+  assert.deepEqual((await svc.repositoryReport(agent)).repositories, [], 'a call with no valid entry records no repository')
 })
 
 // An ownerless existing file (no git root above it) files under the fallback
 // cwd, not the selected root, when the two differ. A review-only entry under
 // the selected root must not promise the claim route there: it names the
-// fallback cwd as the target, a claim against the selected root still
-// refuses, and an attest against the fallback cwd files and completes.
+// fallback cwd as the target, a claim against the selected root is reported
+// instead, and an attest against the fallback cwd files and completes.
 test('an ownerless file names the fallback cwd instead of promising the claim route under a differing selected root', async t => {
   const selected = tempRepo()
   const cwdRepo = tempRepo()
@@ -337,30 +342,31 @@ test('an ownerless file names the fallback cwd instead of promising the claim ro
   const seen = await svc.repositoryReport(agent)
   assert.ok(seen.repositories.some(r => r.root === selected), 'precondition: the selected repository is seen')
 
-  const refusal = await svc.attest(agent, {
+  const dropped = await svc.attest(agent, {
     action: 'attest', repository_root: selected,
     reviewed_code_files: [ownerless],
-  }).then(() => null, e => e)
-  assert.ok(refusal, 'a review-only attest over the ownerless file under the selected root must refuse')
-  const message = refusal.message
-  assert.match(message, /is not a changed file of this repository\./, 'the refusal still names the path as unfiled')
-  assert.match(message, /No filed record names it/, 'the refusal names the condition')
-  assert.ok(message.includes(cwdRepo), `the refusal names the fallback cwd ${cwdRepo}: ${message}`)
-  assert.match(message, /claim against this repository cannot file it/, 'the refusal states a claim against the selected root cannot file it')
-  assert.match(message, /attest against/, 'the refusal names the correct target')
-  assert.doesNotMatch(message, /Add it to claims instead/, 'the refusal never promises the claim route against the selected root')
-  assert.doesNotMatch(message, /a claim is the route that files it/, 'the refusal never calls the claim route the filing route')
-  assert.doesNotMatch(message, /touch/i, 'the refusal never suggests touching a file')
+  })
+  assert.equal(dropped.pass, false, 'the review over the ownerless file is not applied under the selected root')
+  const message = dropped.problems.join('\n')
+  assert.match(message, /is not a changed file of this repository\./, 'the problem names the path as unfiled')
+  assert.match(message, /No filed record names it/, 'the problem names the condition')
+  assert.ok(message.includes(cwdRepo), `the problem names the fallback cwd ${cwdRepo}: ${message}`)
+  assert.match(message, /claim against this repository cannot file it/, 'the problem states a claim against the selected root cannot file it')
+  assert.match(message, /attest against/, 'the problem names the correct target')
+  assert.doesNotMatch(message, /Add it to claims instead/, 'the problem never promises the claim route against the selected root')
+  assert.doesNotMatch(message, /a claim is the route that files it/, 'the problem never calls the claim route the filing route')
+  assert.doesNotMatch(message, /touch/i, 'the problem never suggests touching a file')
 
-  const claimRefusal = await svc.attest(agent, {
+  const claimDropped = await svc.attest(agent, {
     action: 'attest', repository_root: selected,
     claims: [{ path: ownerless, decision: 'mine' }],
     reviewed_code_files: [ownerless],
     demonstrated_files: [{ path: ownerless, note: 'ran the fixture' }],
-  }).then(() => null, e => e)
-  assert.ok(claimRefusal, 'a claim against the selected root over the ownerless file must refuse')
-  assert.ok(claimRefusal.message.includes(cwdRepo), `the claim refusal names the fallback cwd: ${claimRefusal.message}`)
-  assert.match(claimRefusal.message, /claim cannot file it under this repository/, 'the claim refusal names the fallback as the filing root')
+  })
+  assert.equal(claimDropped.pass, false, 'the claim against the selected root over the ownerless file is not applied')
+  const claimMessage = claimDropped.problems.join('\n')
+  assert.ok(claimMessage.includes(cwdRepo), `the claim problem names the fallback cwd: ${claimMessage}`)
+  assert.match(claimMessage, /claim cannot file it under this repository/, 'the claim problem names the fallback as the filing root')
 
   const accepted = await svc.attest(agent, {
     action: 'attest', repository_root: cwdRepo,
@@ -375,11 +381,12 @@ test('an ownerless file names the fallback cwd instead of promising the claim ro
   assert.ok(report.repositories.some(r => r.root === cwdRepo && r.files.some(f => f.absolute === ownerless && f.claim === 'mine')), 'the ownerless file files under the fallback cwd')
 })
 
-// T1 overlap refusal: within one path argument, a group and an exact entry (or two groups)
-// that name the same filed path are ambiguous. The refusal names that absolute path and the
-// whole call writes nothing. Overlap is checked per argument, never across arguments.
+// T1 overlap: within one path argument, a group and an exact entry (or two groups)
+// that name the same filed path are ambiguous. The problem names that absolute path and
+// the first entry wins, so the call still applies. Overlap is checked per argument,
+// never across arguments.
 
-test('T1 a group and an exact entry naming one filed path are refused by name with nothing written', async t => {
+test('T1 a group and an exact claim naming one filed path report the overlap and apply the first entry', async t => {
   const repo = tempRepo()
   for (const name of ['ab.js', 'abc.js']) fs.writeFileSync(path.join(repo, name), `export const ${name} = 1\n`)
   const svc = service()
@@ -388,20 +395,20 @@ test('T1 a group and an exact entry naming one filed path are refused by name wi
   announceParentTurn(svc, parent, 1, [file('ab.js'), file('abc.js')], repo)
   const agent = agentFor(repo, parent.id)
   const shared = path.join(repo, 'ab.js')
-  const error = await svc.attest(agent, {
+  const result = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
-    claims: [{ path: 'ab*', decision: 'not-mine' }, { path: 'ab.js', decision: 'not-mine' }],
+    claims: [{ path: 'ab*', decision: 'mine' }, { path: 'ab.js', decision: 'not-mine' }],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(error, 'a group and an exact entry over one path must refuse')
-  const message = error.errors?.join('\n') ?? error.message
-  assert.ok(message.includes(shared), `the refusal names the overlapping path ${shared}: ${message}`)
-  assert.match(message, /named by both|ambiguous/i, 'the refusal names the overlap, not an unfiled path')
+  })
+  const message = result.problems.join('\n')
+  assert.ok(message.includes(shared), `the problem names the overlapping path ${shared}: ${message}`)
+  assert.match(message, /named by both|ambiguous/i, 'the problem names the overlap, not an unfiled path')
+  assert.equal(result.pass, false, 'an overlapping entry is reported, so the call is not a pass')
   const files = (await svc.repositoryReport(agent)).repositories.flatMap(r => r.files)
-  assert.deepEqual(files.map(f => f.claim), ['unclaimed', 'unclaimed'], 'nothing was written to the ledger')
+  assert.deepEqual(files.map(f => f.claim), ['mine', 'mine'], 'the first entry decides the shared path')
 })
 
-test('T1 two groups naming one filed path are refused by name with nothing written', async t => {
+test('T1 two groups naming one filed path report the overlap and apply the first group', async t => {
   const repo = tempRepo()
   for (const name of ['ab.js', 'abc.js']) fs.writeFileSync(path.join(repo, name), `export const ${name} = 1\n`)
   const svc = service()
@@ -410,17 +417,17 @@ test('T1 two groups naming one filed path are refused by name with nothing writt
   announceParentTurn(svc, parent, 1, [file('ab.js'), file('abc.js')], repo)
   const agent = agentFor(repo, parent.id)
   const shared = path.join(repo, 'abc.js')
-  const error = await svc.attest(agent, {
+  const result = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
-    claims: [{ path: 'ab*', decision: 'not-mine' }, { path: 'abc*', decision: 'not-mine' }],
+    claims: [{ path: 'ab*', decision: 'mine' }, { path: 'abc*', decision: 'not-mine' }],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(error, 'two groups over one path must refuse')
-  const message = error.errors?.join('\n') ?? error.message
-  assert.ok(message.includes(shared), `the refusal names the overlapping path ${shared}: ${message}`)
-  assert.match(message, /named by both|ambiguous/i, 'the refusal names the overlap')
+  })
+  const message = result.problems.join('\n')
+  assert.ok(message.includes(shared), `the problem names the overlapping path ${shared}: ${message}`)
+  assert.match(message, /named by both|ambiguous/i, 'the problem names the overlap')
+  assert.equal(result.pass, false, 'an overlapping entry is reported, so the call is not a pass')
   const files = (await svc.repositoryReport(agent)).repositories.flatMap(r => r.files)
-  assert.deepEqual(files.map(f => f.claim), ['unclaimed', 'unclaimed'], 'nothing was written to the ledger')
+  assert.deepEqual(files.map(f => f.claim), ['mine', 'mine'], 'the first group decides the shared path')
 })
 
 test('T1 overlap is checked within one path argument, not across arguments', async t => {
@@ -451,8 +458,8 @@ test('T1 overlap is checked within one path argument, not across arguments', asy
 
 // T1 (OCR-CODE-T1-R2-9): the per-argument overlap check covers every descriptor, not just
 // claims. A group and an exact entry naming one filed path in adopted_files or
-// demonstrated_files are refused by name and write nothing.
-test('T1 an adopted group and exact entry naming one filed path are refused by name with nothing written', async t => {
+// demonstrated_files report the overlap and apply their first entry.
+test('T1 an adopted group and exact entry naming one filed path report the overlap and apply the first entry', async t => {
   const repo = tempRepo()
   for (const name of ['lib/one.js', 'lib/two.js']) {
     const target = path.join(repo, name)
@@ -465,20 +472,19 @@ test('T1 an adopted group and exact entry naming one filed path are refused by n
   announceParentTurn(svc, parent, 1, [file('lib/one.js'), file('lib/two.js')], repo)
   const agent = agentFor(repo, parent.id)
   const shared = path.join(repo, 'lib/one.js')
-  const error = await svc.attest(agent, {
+  const result = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     adopted_files: ['lib/', 'lib/one.js'],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(error, 'an adopted group and exact entry over one path must refuse')
-  const message = error.errors?.join('\n') ?? error.message
-  assert.ok(message.includes(shared), `the refusal names the overlapping path ${shared}: ${message}`)
-  assert.match(message, /named by both lib\/ and lib\/one\.js/, 'the refusal names the two entries that share the path')
+  })
+  const message = result.problems.join('\n')
+  assert.ok(message.includes(shared), `the problem names the overlapping path ${shared}: ${message}`)
+  assert.match(message, /named by both lib\/ and lib\/one\.js/, 'the problem names the two entries that share the path')
   const entry = (await svc.repositoryReport(agent)).repositories.flatMap(r => r.files).find(f => f.absolute === shared)
-  assert.equal(entry.adopted, false, 'no adopted state was written')
+  assert.equal(entry.adopted, true, 'the first entry records the adoption of the shared path')
 })
 
-test('T1 a demonstrated group and exact entry naming one filed path are refused by name with nothing written', async t => {
+test('T1 a demonstrated group and exact entry naming one filed path report the overlap and apply the first entry', async t => {
   const repo = tempRepo()
   for (const name of ['lib/one.js', 'lib/two.js']) {
     const target = path.join(repo, name)
@@ -491,23 +497,24 @@ test('T1 a demonstrated group and exact entry naming one filed path are refused 
   announceParentTurn(svc, parent, 1, [file('lib/one.js'), file('lib/two.js')], repo)
   const agent = agentFor(repo, parent.id)
   const shared = path.join(repo, 'lib/one.js')
-  const error = await svc.attest(agent, {
+  const result = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
-    demonstrated_files: [{ path: 'lib/', note: 'ran the fixture' }, { path: 'lib/one.js', note: 'ran the fixture' }],
+    claims: [{ path: 'lib/', decision: 'mine' }],
+    reviewed_code_files: ['lib/one.js'],
+    demonstrated_files: [{ path: 'lib/', note: 'ran the fixture' }, { path: 'lib/one.js', note: 'ran it twice' }],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(error, 'a demonstrated group and exact entry over one path must refuse')
-  const message = error.errors?.join('\n') ?? error.message
-  assert.ok(message.includes(shared), `the refusal names the overlapping path ${shared}: ${message}`)
-  assert.match(message, /named by both lib\/ and lib\/one\.js/, 'the refusal names the two entries that share the path')
+  })
+  const message = result.problems.join('\n')
+  assert.ok(message.includes(shared), `the problem names the overlapping path ${shared}: ${message}`)
+  assert.match(message, /named by both lib\/ and lib\/one\.js/, 'the problem names the two entries that share the path')
   const entry = (await svc.repositoryReport(agent)).repositories.flatMap(r => r.files).find(f => f.absolute === shared)
-  assert.equal(entry.reviewed, false, 'no reviewed state was written')
-  assert.equal(entry.demonstrated, null, 'no demonstrated state was written')
+  assert.equal(entry.reviewed, true, 'the review applies to the shared path')
+  assert.equal(entry.demonstrated, 'ran the fixture', 'the first demonstration entry is the one recorded')
 })
 
 // T1 (OCR-CODE-T1-R1-5): two identical exact values in reviewed_code_files or adopted_files
 // are permitted by the schema and were accepted before grouping. They resolve idempotently
-// to one filed path and must not be refused as an ambiguous overlap of a path with itself.
+// to one filed path and must not be reported as an ambiguous overlap of a path with itself.
 test('duplicate exact reviewed and adopted entries stay accepted', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'ab.js'), 'export const ab = 1\n')
@@ -533,8 +540,8 @@ test('duplicate exact reviewed and adopted entries stay accepted', async t => {
 
 // T1 (OCR-CODE-T1-R2-3): identical spellings are one entry repeated and stay accepted, but two
 // different spellings that resolve to one filed path name that path twice. The exact/exact
-// overlap refusal must name the shared absolute path and write nothing.
-test('two different exact spellings of one filed path are refused as ambiguous', async t => {
+// overlap problem must name the shared absolute path, and the review still applies.
+test('two different exact spellings of one filed path report the overlap and apply the review', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'ab.js'), 'export const ab = 1\n')
   const svc = service()
@@ -543,24 +550,24 @@ test('two different exact spellings of one filed path are refused as ambiguous',
   announceParentTurn(svc, parent, 1, [file('ab.js')], repo)
   const agent = agentFor(repo, parent.id)
   const shared = path.join(repo, 'ab.js')
-  const error = await svc.attest(agent, {
+  const result = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     reviewed_code_files: ['./ab.js', 'ab.js'],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(error, 'two spellings of one filed path must refuse')
-  const message = error.errors?.join('\n') ?? error.message
-  assert.ok(message.includes(shared), `the refusal names the shared absolute path ${shared}: ${message}`)
-  assert.match(message, /named by both|ambiguous/i, 'the refusal names the overlap, not an unfiled path')
+  })
+  const message = result.problems.join('\n')
+  assert.ok(message.includes(shared), `the problem names the shared absolute path ${shared}: ${message}`)
+  assert.match(message, /named by both|ambiguous/i, 'the problem names the overlap, not an unfiled path')
+  assert.equal(result.pass, false, 'the overlap is reported, so the call is not a pass')
   const entry = (await svc.repositoryReport(agent)).repositories.flatMap(r => r.files).find(f => f.absolute === shared)
-  assert.equal(entry.reviewed, false, 'no reviewed state was written')
+  assert.equal(entry.reviewed, true, 'the review applies to the shared path')
   assert.equal(entry.adopted, false, 'no adopted state was written')
 })
 
 // T1 (OCR-CODE-T1-R2-2): reviewed_code_files has no schema duplicate refusal, so two identical
-// exact spellings of one credited path must still produce one adoption-refusal line, not one per
-// spelling. The plan deduplicates reviewed paths before the adoption loop reports them.
-test('duplicate exact reviews of a child-written file emit one adoption refusal', async t => {
+// exact spellings of one credited path must still produce one problem line for the path, not one
+// per spelling. The plan deduplicates reviewed paths, so the report names each path once.
+test('duplicate exact reviews of a child-written file emit one problem for the path', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'ab.js'), 'export const ab = 1\n')
   const svc = service()
@@ -570,19 +577,20 @@ test('duplicate exact reviews of a child-written file emit one adoption refusal'
   parentIdleTurn(svc, parent, 1)
   writerTurn(svc, child, 1, 'ab.js')
   const agent = agentFor(repo, parent.id)
-  const error = await svc.attest(agent, {
+  const result = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     reviewed_code_files: ['ab.js', 'ab.js'],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(error, 'covering a credited file with a review requires adoption')
-  const refusals = (error.errors ?? [error.message]).filter(line => /was written by child-1, so covering it with a review requires listing it in adopted_files/.test(line))
-  assert.equal(refusals.length, 1, `one adoption refusal for one path: ${JSON.stringify(error.errors ?? error.message)}`)
+  })
+  const unclaimed = result.problems.filter(problem => problem.startsWith('Unclaimed changed files:'))
+  assert.equal(unclaimed.length, 1, `one problem for one path: ${JSON.stringify(result.problems)}`)
+  assert.ok(unclaimed[0].includes(path.join(repo, 'ab.js')), 'the problem names ab.js')
+  assert.equal(result.pass, false, 'the unclaimed file keeps the repository unfinished')
 })
 
 // T1 (OCR-CODE-T1-R1-6): a group naming no filed path gets its own next action. A group claim
 // is skipped by the claim route, but an exact claim of the concrete path would file it, so the
-// refusal must name that action instead of claiming no action helps (or that adding the group
+// problem must name that action instead of claiming no action helps (or that adding the group
 // to claims files it).
 test('a group naming no filed path names the exact claim that files the concrete file', async t => {
   const repo = tempRepo()
@@ -593,48 +601,46 @@ test('a group naming no filed path names the exact claim that files the concrete
   parentIdleTurn(svc, parent, 1)
   const agent = agentFor(repo, parent.id)
 
-  const claimRefusal = await svc.attest(agent, {
+  const claimOnly = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     claims: [{ path: 'concrete*', decision: 'mine' }],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(claimRefusal, 'a group claim naming no filed path must refuse')
-  const claimMessage = claimRefusal.errors?.join('\n') ?? claimRefusal.message
-  assert.match(claimMessage, /names no filed changed file/, 'the refusal names the condition')
-  assert.match(claimMessage, /exact value|exact claim|exact path/i, 'the claim refusal names the exact-claim next action')
-  assert.doesNotMatch(claimMessage, /no action on this path helps/, 'the claim refusal does not say nothing helps')
+  })
+  assert.equal(claimOnly.pass, false, 'a group claim naming no filed path is reported')
+  const claimMessage = claimOnly.problems.join('\n')
+  assert.match(claimMessage, /names no filed changed file/, 'the problem names the condition')
+  assert.match(claimMessage, /exact value|exact claim|exact path/i, 'the claim problem names the exact-claim next action')
+  assert.doesNotMatch(claimMessage, /no action on this path helps/, 'the claim problem does not say nothing helps')
 
-  const reviewRefusal = await svc.attest(agent, {
+  const reviewOnly = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     reviewed_code_files: ['concrete*'],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(reviewRefusal, 'a group review naming no filed path must refuse')
-  const reviewMessage = reviewRefusal.errors?.join('\n') ?? reviewRefusal.message
-  assert.match(reviewMessage, /exact value|exact claim|exact path/i, 'the non-claim refusal also names the exact-claim next action')
-  assert.doesNotMatch(reviewMessage, /a claim is the route that files it/, 'the non-claim refusal does not promise the group claim files it')
+  })
+  assert.equal(reviewOnly.pass, false, 'a group review naming no filed path is reported')
+  const reviewMessage = reviewOnly.problems.join('\n')
+  assert.match(reviewMessage, /exact value|exact claim|exact path/i, 'the non-claim problem also names the exact-claim next action')
+  assert.doesNotMatch(reviewMessage, /a claim is the route that files it/, 'the non-claim problem does not promise the group claim files it')
 
-  // The adopted and demonstrated descriptor rows share this wording. A group-only claim flag
-  // leak in either row adds the claim-only clause, which is false for those entries.
-  const adoptedRefusal = await svc.attest(agent, {
+  const adoptedOnly = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     adopted_files: ['concrete*'],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(adoptedRefusal, 'an adopted group naming no filed path must refuse')
-  const adoptedMessage = adoptedRefusal.errors?.join('\n') ?? adoptedRefusal.message
-  assert.match(adoptedMessage, /exact value|exact claim|exact path/i, 'the adopted refusal names the exact-claim action')
-  assert.doesNotMatch(adoptedMessage, /so this grouped claim files nothing/, 'the adopted refusal does not use claim-only wording')
+  })
+  assert.equal(adoptedOnly.pass, false, 'an adopted group naming no filed path is reported')
+  const adoptedMessage = adoptedOnly.problems.join('\n')
+  assert.match(adoptedMessage, /exact value|exact claim|exact path/i, 'the adopted problem names the exact-claim action')
+  assert.doesNotMatch(adoptedMessage, /so this grouped claim files nothing/, 'the adopted problem does not use claim-only wording')
 
-  const demonstratedRefusal = await svc.attest(agent, {
+  const demonstratedOnly = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     demonstrated_files: [{ path: 'concrete*', note: 'ran the fixture' }],
     items: [],
-  }).then(() => null, e => e)
-  assert.ok(demonstratedRefusal, 'a demonstrated group naming no filed path must refuse')
-  const demonstratedMessage = demonstratedRefusal.errors?.join('\n') ?? demonstratedRefusal.message
-  assert.match(demonstratedMessage, /exact value|exact claim|exact path/i, 'the demonstrated refusal names the exact-claim action')
-  assert.doesNotMatch(demonstratedMessage, /so this grouped claim files nothing/, 'the demonstrated refusal does not use claim-only wording')
+  })
+  assert.equal(demonstratedOnly.pass, false, 'a demonstrated group naming no filed path is reported')
+  const demonstratedMessage = demonstratedOnly.problems.join('\n')
+  assert.match(demonstratedMessage, /exact value|exact claim|exact path/i, 'the demonstrated problem names the exact-claim action')
+  assert.doesNotMatch(demonstratedMessage, /so this grouped claim files nothing/, 'the demonstrated problem does not use claim-only wording')
 
   const accepted = await svc.attest(agent, {
     action: 'attest', repository_root: repo,

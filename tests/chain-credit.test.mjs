@@ -337,7 +337,10 @@ test('claiming a credited child write mine without adoption is refused, with ado
       demonstrated_files: [{ path: 'child.js', note: 'ran the fixture' }],
       items: [{ id: 'unit', state: 'passed' }], summary: 'Adopted the child write.',
     }
-    await assert.rejects(svc.attest(agent, base), /adopt/i, 'a claim over another writer bytes without recorded adoption must be refused')
+    const unadopted = await svc.attest(agent, base)
+    assert.equal(unadopted.pass, false, 'a claim over another writer bytes without recorded adoption stays unfinished')
+    assert.ok(unadopted.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
+    assert.match(unadopted.markdown, /not adopted/, 'the markdown names the file as not adopted')
     const accepted = await svc.attest(agent, { ...base, adopted_files: ['child.js'] })
     assert.equal(accepted.pass, true, `attest with explicit adoption must pass: ${JSON.stringify(accepted.blockers)}`)
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
@@ -503,7 +506,9 @@ test('a second child writer on the same unchanged path does not ride the first a
     const report = await svc.repositoryReport(agent)
     assert.equal(report.repositories[0].complete, false, 'the second writer reopens the repository instead of riding the first adoption')
     assert.equal(report.repositories[0].files[0].writerId, 'child-2', 'the filed record names the latest writer')
-    await assert.rejects(svc.attest(agent, base), /adopt/i, 'attest without adoption must refuse the new writer provenance')
+    const unadopted = await svc.attest(agent, base)
+    assert.equal(unadopted.pass, false, 'attest without adoption leaves the new writer provenance unfinished')
+    assert.ok(unadopted.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
     const readopted = await svc.attest(agent, { ...base, adopted_files: ['shared.js'] })
     assert.equal(readopted.pass, true, `attest adopting the new writer passes: ${JSON.stringify(readopted.blockers)}`)
   })
@@ -533,7 +538,9 @@ test('docs_checked does not cover a second writer doc without adoption', async t
     const accepted = await svc.attest(agent, { ...base, adopted_files: ['doc.md'] })
     assert.equal(accepted.pass, true, 'attest adopting the first doc writer passes')
     writerTurn(svc, second, 1, 'doc.md')
-    await assert.rejects(svc.attest(agent, base), /adopt/i, 'docs_checked without adoption must refuse the new writer provenance')
+    const unadopted = await svc.attest(agent, base)
+    assert.equal(unadopted.pass, false, 'docs_checked without adoption leaves the new writer provenance unfinished')
+    assert.ok(unadopted.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
     const readopted = await svc.attest(agent, { ...base, adopted_files: ['doc.md'] })
     assert.equal(readopted.pass, true, `attest adopting the new doc writer passes: ${JSON.stringify(readopted.blockers)}`)
   })
@@ -773,7 +780,9 @@ test('T3 naming a child adopts every path that child wrote in any turn', async t
     writerTurn(svc, child, 2, 'b.js')
     const agent = agentFor(repo, parent.id)
     const args = adoptArgs(['a.js', 'b.js'], repo, { adoptedChildIds: ['child-1'] })
-    await assert.rejects(svc.attest(agent, { ...args, adoptedChildIds: undefined }), /adopt/i, 'without a child id neither turn is adopted')
+    const unadopted = await svc.attest(agent, { ...args, adoptedChildIds: undefined })
+    assert.equal(unadopted.pass, false, 'without a child id neither turn is adopted')
+    assert.ok(unadopted.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
     const accepted = await svc.attest(agent, args)
     assert.equal(accepted.pass, true, `naming the child must adopt both turns: ${JSON.stringify(accepted.blockers)}`)
     const files = adoptedFilesOf(await svc.repositoryReport(agent))
@@ -840,10 +849,11 @@ test('T3 an unnamed writer is not adopted by naming a different child', async t 
     writerTurn(svc, other, 1, 'b.js')
     const agent = agentFor(repo, parent.id)
     const args = adoptArgs(['a.js', 'b.js'], repo, { adoptedChildIds: ['child-1'] })
-    let message = ''
-    try { await svc.attest(agent, args) } catch (error) { message = error.message }
-    assert.match(message, /adopt/i, `the unnamed writer must stay unadopted: ${message}`)
-    assert.match(message, /b\.js/, 'the refusal names the unnamed writer path')
+    const unadopted = await svc.attest(agent, args)
+    assert.equal(unadopted.pass, false, 'the unnamed writer stays unadopted')
+    const problem = unadopted.problems.find(text => /adopt/i.test(text)) ?? ''
+    assert.ok(problem, `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
+    assert.match(problem, /b\.js/, 'the problem names the unnamed writer path')
   })
 })
 
@@ -859,9 +869,9 @@ test('T3 a path another session also wrote still needs that session adoption', a
     writerTurn(svc, other, 1, 'shared.js')
     const agent = agentFor(repo, parent.id)
     const args = adoptArgs(['shared.js'], repo, { adoptedChildIds: ['child-1'] })
-    let message = ''
-    try { await svc.attest(agent, args) } catch (error) { message = error.message }
-    assert.match(message, /adopt/i, `the second writer's bytes still need adoption: ${message}`)
+    const unadopted = await svc.attest(agent, args)
+    assert.equal(unadopted.pass, false, 'the second writer bytes still need adoption')
+    assert.ok(unadopted.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
     const accepted = await svc.attest(agent, { ...args, adopted_files: ['shared.js'] })
     assert.equal(accepted.pass, true, `adopting the second writer must pass: ${JSON.stringify(accepted.blockers)}`)
   })
@@ -940,7 +950,9 @@ test('T3 naming one child records only that child provenance on a shared path', 
     await svc.attest(agent, adoptArgs(['own.js'], repo, { adoptedChildIds: ['child-1'] }))
     const files = adoptedFilesOf(await svc.repositoryReport(agent))
     assert.deepEqual(files.get('shared.js').adoptedFor, ['child-1#1'], 'only the named child provenance is recorded')
-    await assert.rejects(svc.attest(agent, adoptArgs(['shared.js'], repo)), /adopt/i, 'the second writer still needs its own adoption')
+    const unadopted = await svc.attest(agent, adoptArgs(['shared.js'], repo))
+    assert.equal(unadopted.pass, false, 'the second writer still needs its own adoption')
+    assert.ok(unadopted.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
   })
 })
 
@@ -958,10 +970,11 @@ test('T3 a prefix-sharing child id is not adopted by naming a shorter child id',
     writerTurn(svc, other, 1, 'shared.js')
     const agent = agentFor(repo, parent.id)
     const args = adoptArgs(['shared.js'], repo, { adoptedChildIds: ['child-1'] })
-    let message = ''
-    try { await svc.attest(agent, args) } catch (error) { message = error.message }
-    assert.match(message, /adopt/i, `naming child-1 must refuse child-10: ${message}`)
-    assert.match(message, /child-10/, `the refusal names the other writer: ${message}`)
+    const unadopted = await svc.attest(agent, args)
+    assert.equal(unadopted.pass, false, 'naming child-1 does not adopt child-10')
+    const problem = unadopted.problems.find(text => /adopt/i.test(text)) ?? ''
+    assert.ok(problem, `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
+    assert.match(problem, /child-10/, `the problem names the other writer: ${problem}`)
   })
 })
 
@@ -977,7 +990,9 @@ test('T3 a writer id containing a hash is parsed before the last hash', async t 
     writerTurn(svc, writer, 1, 'hash.js')
     const agent = agentFor(repo, parent.id)
     const args = adoptArgs(['hash.js'], repo)
-    await assert.rejects(svc.attest(agent, { ...args, adoptedChildIds: ['a'] }), /adopt/i, 'naming a must not adopt writer a#b')
+    const unadopted = await svc.attest(agent, { ...args, adoptedChildIds: ['a'] })
+    assert.equal(unadopted.pass, false, 'naming a does not adopt writer a#b')
+    assert.ok(unadopted.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
     const accepted = await svc.attest(agent, { ...args, adoptedChildIds: ['a#b'] })
     assert.equal(accepted.pass, true, `naming the exact writer adopts it: ${JSON.stringify(accepted.blockers)}`)
     const files = adoptedFilesOf(await svc.repositoryReport(agent))
@@ -998,10 +1013,10 @@ test('T3 an adoption refusal names both adopted_files and adoptedChildIds', asyn
     writerTurn(svc, named, 1, 'shared.js')
     writerTurn(svc, other, 1, 'shared.js')
     const agent = agentFor(repo, parent.id)
-    let message = ''
-    try { await svc.attest(agent, adoptArgs(['shared.js'], repo, { adoptedChildIds: ['child-1'] })) } catch (error) { message = error.message }
-    assert.match(message, /adopted_files/, `the refusal names adopted_files: ${message}`)
-    assert.match(message, /adoptedChildIds/, `the refusal names adoptedChildIds: ${message}`)
+    const unadopted = await svc.attest(agent, adoptArgs(['shared.js'], repo, { adoptedChildIds: ['child-1'] }))
+    const problem = unadopted.problems.find(text => /adopt/i.test(text)) ?? ''
+    assert.match(problem, /adopted_files/, `the problem names adopted_files: ${problem}`)
+    assert.match(problem, /adoptedChildIds/, `the problem names adoptedChildIds: ${problem}`)
   })
 })
 
@@ -1058,12 +1073,13 @@ test('T3 a docs_checked adoption refusal names both adoption routes', async t =>
       demonstrated_files: [{ path: 'doc.md', note: 'read the doc' }],
       items: [{ id: 'unit', state: 'passed' }], summary: 'Cover the child doc write.',
     }
-    let message = ''
-    try { await svc.attest(agent, args) } catch (error) { message = error.message }
-    const clause = message.split('\n').find(line => line.includes('covering it with docs_checked'))
-    assert.ok(clause, `the refusal names the docs_checked route: ${message}`)
-    assert.match(clause, /adopted_files/, `the docs_checked clause names adopted_files: ${clause}`)
-    assert.match(clause, /adoptedChildIds/, `the docs_checked clause names adoptedChildIds: ${clause}`)
+    const unadopted = await svc.attest(agent, args)
+    assert.equal(unadopted.pass, false, 'docs_checked over a child-written doc stays unfinished')
+    const clause = unadopted.problems.find(line => line.includes('not adopted')) ?? ''
+    assert.ok(clause, `the report names the unadopted doc: ${JSON.stringify(unadopted.problems)}`)
+    assert.match(clause, /doc\.md/, 'the docs_checked problem names the documentation file')
+    assert.match(clause, /adopted_files/, `the problem names adopted_files: ${clause}`)
+    assert.match(clause, /adoptedChildIds/, `the problem names adoptedChildIds: ${clause}`)
     const accepted = await svc.attest(agent, { ...args, adopted_files: ['doc.md'] })
     assert.equal(accepted.pass, true, `adopting the doc writer explicitly passes: ${JSON.stringify(accepted.blockers)}`)
   })
@@ -1083,12 +1099,11 @@ test('T3 a shorter writer id is not adopted by naming a longer child id', async 
     writerTurn(svc, writer, 1, 'shared.js')
     const agent = agentFor(repo, parent.id)
     const args = adoptArgs(['shared.js'], repo, { adoptedChildIds: ['child-10'] })
-    let message = ''
-    try { await svc.attest(agent, args) } catch (error) { message = error.message }
-    assert.match(message, /adopt/i, `naming child-10 must refuse writer child-1: ${message}`)
-    const claimingMine = message.split('\n').find(line => line.includes('so claiming it mine'))
-    assert.ok(claimingMine, `the refusal names the claiming-mine line: ${message}`)
-    assert.match(claimingMine, /was written by child-1(?!\d)/, `the refusal names the uncovered writer: ${message}`)
+    const unadopted = await svc.attest(agent, args)
+    assert.equal(unadopted.pass, false, 'naming child-10 does not adopt writer child-1')
+    const claimingMine = unadopted.problems.find(text => /written by child-1(?!\d)/.test(text)) ?? ''
+    assert.ok(claimingMine, `the report names the uncovered writer: ${JSON.stringify(unadopted.problems)}`)
+    assert.match(claimingMine, /adopt/i, 'the problem names the adoption')
     const accepted = await svc.attest(agent, { ...args, adoptedChildIds: ['child-1'] })
     assert.equal(accepted.pass, true, `naming the exact writer adopts it: ${JSON.stringify(accepted.blockers)}`)
   })

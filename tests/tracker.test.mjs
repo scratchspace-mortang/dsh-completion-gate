@@ -342,7 +342,10 @@ test('ticket 3: planAttest accepts an archived id and refuses a name that is in 
   const snapshot = snapshotFor(session, [])
   const plan = await planAttest(snapshot, { items: [{ id: 'old-item', state: 'passed' }] }, readCatalog(session), session)
   assert.deepEqual(plan.items, [{ id: 'old-item', state: 'passed' }])
-  await assert.rejects(planAttest(snapshot, { items: [{ id: 'missing-item', state: 'passed' }] }, readCatalog(session), session), /missing-item is not an item/)
+  assert.deepEqual(plan.problems, [], 'an archived id applies without a problem')
+  const missing = await planAttest(snapshot, { items: [{ id: 'missing-item', state: 'passed' }] }, readCatalog(session), session)
+  assert.deepEqual(missing.items, [], 'an id in neither file records no state')
+  assert.ok(missing.problems.some(problem => /missing-item is not an item/.test(problem)), `the problem names the unknown id: ${missing.problems.join('\n')}`)
 })
 
 test('ticket 3: planAttest with an unreadable archive reports the archive problem for an id not in the active catalog', async () => {
@@ -352,10 +355,13 @@ test('ticket 3: planAttest with an unreadable archive reports the archive proble
   fs.mkdirSync(path.join(session, '.dsh'), { recursive: true })
   fs.writeFileSync(path.join(session, '.dsh', 'verification-archive.json'), '{"version": 1, "items": [\n')
   const snapshot = snapshotFor(session, [])
-  await assert.rejects(planAttest(snapshot, { items: [{ id: 'old-item', state: 'passed' }] }, readCatalog(session), session), /archive/i)
+  const unresolved = await planAttest(snapshot, { items: [{ id: 'old-item', state: 'passed' }] }, readCatalog(session), session)
+  assert.deepEqual(unresolved.items, [], 'an id the unreadable archive might hold records no state')
+  assert.ok(unresolved.problems.some(problem => /archive/i.test(problem)), `the problem names the archive: ${unresolved.problems.join('\n')}`)
   // An active id still resolves without the archive.
   const plan = await planAttest(snapshot, { items: [{ id: 'fresh-item', state: 'passed' }] }, readCatalog(session), session)
   assert.deepEqual(plan.items, [{ id: 'fresh-item', state: 'passed' }])
+  assert.deepEqual(plan.problems, [], 'an active id needs no archive')
 })
 
 test('a repository with no changed files and only unstated items is complete', async t => {
@@ -395,10 +401,16 @@ test('status names a claimed code file that is not reviewed, and an unreadable c
   assert.equal(problems[0], `Claimed code files not reviewed: ${path.join(session, 'app.js')}.`)
   assert.match(problems[1], /^The catalog cannot be read: .+\.$/)
 
-  await assert.rejects(svc.__tool.execute(completeAttest(session), execOf(a)), error => {
-    assert.match(error.message, /^attest refused\. Nothing was changed\.\n- The catalog cannot be read: /)
-    return true
-  })
+  const attested = await svc.__tool.execute(completeAttest(session), execOf(a))
+  assert.equal(attested.pass, false, 'the item state could not be recorded, so the attest is not a pass')
+  assert.ok(attested.blockers.some(problem => /^The catalog cannot be read: /.test(problem)), `the problem names the unreadable catalog: ${attested.blockers.join('\n')}`)
+  assert.ok((await linesOf(svc, a)).includes(`- ${path.join(session, 'app.js')} (mine, reviewed and demonstrated: ran the fixture)`), 'the claim, review, and demonstration still applied')
+
+  const registered = await svc.__tool.execute({ action: 'register', repository_root: session, items: [{ name: 'Unit', proves: 'app.js sets value' }] }, execOf(a))
+  assert.equal(registered.registered.written, true, 'register writes a new catalog beside the preserved copy')
+  assert.ok(registered.registered.problems.some(problem => /verification\.json\.broken-/.test(problem)), `register names the backup it kept: ${registered.registered.problems.join('\n')}`)
+  const recovered = await svc.__tool.execute(completeAttest(session), execOf(a))
+  assert.equal(recovered.pass, true, `the fresh catalog lets the attest pass: ${recovered.markdown}`)
 })
 
 // Ticket personal#tz9r: the reviewed state beside the claim. Every recorded file starts unreviewed, the attestation is the
@@ -582,32 +594,31 @@ test('reopenChanged returns the reopened roots as sorted strings', async t => {
   assert.deepEqual(svc.repositories.reopenChanged(a.id), [session, sibling].sort())
 })
 
-test('attest refuses each malformed argument and each unknown path or item with its message, and changes nothing', async t => {
+test('attest applies every part it can and reports each malformed or unknown argument as a warning', async t => {
   const { session, svc, a } = await attestFixture(t)
-  const before = JSON.stringify(await svc.repositoryReport(a))
-  const refusals = [
+  const warnings = [
     [attestArgs(session, { claims: [{ path: 'app.js', decision: 'maybe' }] }), /claims\[0\]\.decision must be mine or not-mine\./],
     [attestArgs(session, { claims: [{ path: 'app.js', decision: 'mine' }, { path: 'app.js', decision: 'mine' }] }), /claims\[1\]\.path repeats app\.js\./],
     [attestArgs(session, { claims: [{ path: 'app.js', decision: 'mine', name: 'x' }] }), /claims\[0\] has an unknown key: name\./],
     [attestArgs(session, { claims: [{ path: 'missing.js', decision: 'mine' }] }), /missing\.js is not a changed file of this repository\./],
     [attestArgs(session, { items: [{ id: 'unit', state: 'assumed', reason: 5 }] }), /items\[0\]\.reason must be a string\./],
-    [attestArgs(session, { items: [{ id: 'unit', state: 'passed', reason: 'ran it' }] }), /items\[0\] is passed, so it takes no reason\./],
+    [attestArgs(session, { items: [{ id: 'unit', state: 'passed', reason: 'ran it' }] }), /items\[0\] is passed, so its reason was ignored\./],
     [attestArgs(session, { items: [{ id: 'unit', state: 'irrelevant' }] }), /items\[0\]\.state must be passed, assumed, or unrelated\./],
-    [attestArgs(session, { items: [{ id: 'unit', state: 'unrelated', reason: 'not my work' }] }), /items\[0\] is unrelated, so it takes no reason\./],
+    [attestArgs(session, { items: [{ id: 'unit', state: 'unrelated', reason: 'not my work' }] }), /items\[0\] is unrelated, so its reason was ignored\./],
     [attestArgs(session, { items: [{ id: 'unit', state: 'passed', bogus: true }] }), /items\[0\] has an unknown key: bogus\./],
-    [attestArgs(session, { items: [{ id: 'nope', state: 'passed' }] }), /nope is not an item in this repository's catalog\./],
+    [attestArgs(session, { items: [{ id: 'nope', state: 'passed' }] }), /nope is not an item in this repository's catalog, so its state was not recorded\./],
     [attestArgs(session, { docs_checked: 'yes' }), /docs_checked must be true or false\./],
     [attestArgs(session, { summary: 3 }), /summary must be a string\./],
-    [{ action: 'attest' }, /repository_root is required/],
+    [{ action: 'attest' }, /repository_root is missing, so the session workspace root was used\./],
   ]
-  for (const [args, expected] of refusals) {
-    await assert.rejects(svc.__tool.execute(args, execOf(a)), error => {
-      assert.match(error.message, expected)
-      assert.match(error.message, /Nothing was changed\./)
-      return true
-    })
+  for (const [args, expected] of warnings) {
+    const result = await svc.__tool.execute(args, execOf(a))
+    const message = `${result.markdown}\n${result.blockers.join('\n')}`
+    assert.match(message, expected, `the warning names the problem: ${message}`)
+    assert.equal(result.pass, false, `a call with a dropped or unfiled entry is not a pass: ${message}`)
   }
-  assert.equal(JSON.stringify(await svc.repositoryReport(a)), before, 'a refused attest changes no claim, item state, or attestation')
+  const final = await svc.__tool.execute(completeAttest(session), execOf(a))
+  assert.equal(final.pass, true, `a later complete attest still passes: ${final.markdown}`)
 })
 
 test('attest accepts an item name field and warns that only the relevant fields were used', async t => {
@@ -621,39 +632,41 @@ test('attest accepts an item name field and warns that only the relevant fields 
   assert.ok(result.markdown.includes('- unit: Unit | passed'), 'the item state still counts')
 })
 
-test('attest refuses an explicit null for claims, reviewed_code_files, docs_checked, items, or summary, and changes nothing', async t => {
+test('attest drops a null argument with a warning and still applies the rest of the call', async t => {
   const { session, svc, a } = await attestFixture(t)
-  const before = JSON.stringify(await svc.repositoryReport(a))
+  const app = path.join(session, 'app.js')
+  const complete = { claims: [{ path: 'app.js', decision: 'mine' }], reviewed_code_files: ['app.js'], demonstrated_files: [{ path: 'app.js', note: 'ran the fixture' }], items: [{ id: 'unit', state: 'passed' }] }
   const nulls = [
-    ['claims', /claims must be an array/],
-    ['reviewed_code_files', /reviewed_code_files must be an array/],
-    ['docs_checked', /docs_checked must be true or false/],
-    ['items', /items must be an array/],
-    ['summary', /summary must be a string/],
+    ['claims', /claims must be an array/, false],
+    ['reviewed_code_files', /reviewed_code_files must be an array/, false],
+    ['docs_checked', /docs_checked must be true or false/, true],
+    ['items', /items must be an array/, false],
+    ['summary', /summary must be a string/, true],
   ]
-  for (const [field, expected] of nulls) {
-    await assert.rejects(svc.__tool.execute(attestArgs(session, { [field]: null }), execOf(a)), error => {
-      assert.match(error.message, expected)
-      assert.match(error.message, /Nothing was changed\./)
-      return true
-    })
+  for (const [field, expected, pass] of nulls) {
+    const result = await svc.__tool.execute(attestArgs(session, { ...complete, [field]: null }), execOf(a))
+    assert.match(result.markdown, expected, `${field} null is named as a warning: ${result.markdown}`)
+    assert.equal(result.pass, pass, `the null ${field} leaves the other parts applied: ${result.markdown}`)
   }
-  assert.equal(JSON.stringify(await svc.repositoryReport(a)), before, 'a refused attest changes no claim, item state, or attestation')
+  const lines = await linesOf(svc, a)
+  assert.ok(lines.includes(`- ${app} (mine, reviewed and demonstrated: ran the fixture)`), 'the valid parts of the last call were stored')
+  const recovered = await svc.__tool.execute(completeAttest(session), execOf(a))
+  assert.equal(recovered.pass, true, `a clean attest passes: ${recovered.markdown}`)
 })
 
-test('attest refuses a changed file that cannot be read, stores nothing, and accepts the attest once the file is readable', async t => {
+test('attest keeps the claim over a changed file that cannot be read, drops the review, and passes once it is readable', async t => {
   // Root reads a write-only file, so the unreadable state cannot be made under root.
   if (process.getuid?.() === 0) { t.skip('root reads a write-only file'); return }
   const { session, svc, a } = await attestFixture(t)
   const app = path.join(session, 'app.js')
   fs.chmodSync(app, 0o200)
   t.after(() => fs.chmodSync(app, 0o644))
-  await assert.rejects(svc.__tool.execute(completeAttest(session), execOf(a)), error => {
-    assert.ok(error.message.includes(`${app} cannot be read (EACCES), so nothing is attested.`), error.message)
-    assert.match(error.message, /Nothing was changed\./)
-    return true
-  })
-  assert.ok((await linesOf(svc, a)).includes('Attestation: missing'), 'the refused attest stored nothing')
+  const unreadable = await svc.__tool.execute(completeAttest(session), execOf(a))
+  assert.equal(unreadable.pass, false, 'the unreadable file keeps the call from passing')
+  assert.ok(unreadable.blockers.some(problem => problem.includes(`${app} cannot be read (EACCES)`)), `the problem names the unreadable file: ${unreadable.blockers.join('\n')}`)
+  const lines = await linesOf(svc, a)
+  assert.ok(lines.includes(`- ${app} (mine, unreviewed)`), `the claim applies and the review is left out:\n${lines.join('\n')}`)
+  assert.ok(lines.includes('Attestation: current'), 'the rest of the call is stored')
 
   fs.chmodSync(app, 0o644)
   const accepted = await svc.__tool.execute(completeAttest(session), execOf(a))
@@ -693,30 +706,31 @@ test('the advisory names the reviewed but undemonstrated files and tells the mod
   assert.deepEqual(section.undemonstrated, [app], 'the structured list the advisory renders names the file')
 })
 
-test('attest refuses a demonstration with no note, a path that is not a changed file, and repeated or unknown keys, changing nothing', async t => {
+test('attest keeps the claim and review when a demonstration is malformed and drops only the demonstration', async t => {
   const { session, svc, a } = await attestFixture(t)
   const app = path.join(session, 'app.js')
-  const before = JSON.stringify(await svc.repositoryReport(a))
   const claim = { claims: [{ path: 'app.js', decision: 'mine' }], reviewed_code_files: ['app.js'] }
-  const refusals = [
-    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js', note: '   ' }] }), /demonstrated_files\[0\]\.note is required: say what you ran/],
-    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js' }] }), /demonstrated_files\[0\]\.note is required: say what you ran/],
-    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'missing.js', note: 'ran it' }] }), /missing\.js is not a changed file of this repository\./],
-    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js', note: 'a' }, { path: 'app.js', note: 'b' }] }), /demonstrated_files\[1\]\.path repeats app\.js\./],
-    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js', note: 'ran it', command: 'npm test' }] }), /demonstrated_files\[0\] has an unknown key: command\./],
-    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js', note: 5 }] }), /demonstrated_files\[0\]\.note must be a string\./],
-    [attestArgs(session, { ...claim, demonstrated_files: ['app.js'] }), /demonstrated_files\[0\] must be an object\./],
-    [attestArgs(session, { ...claim, demonstrated_files: [null] }), /demonstrated_files\[0\] must be an object\./],
+  const cases = [
+    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js', note: '   ' }] }), /demonstrated_files\[0\]\.note is required: say what you ran/, false],
+    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js' }] }), /demonstrated_files\[0\]\.note is required: say what you ran/, false],
+    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js', note: 5 }] }), /demonstrated_files\[0\]\.note must be a string\./, false],
+    [attestArgs(session, { ...claim, demonstrated_files: ['app.js'] }), /demonstrated_files\[0\] must be an object\./, false],
+    [attestArgs(session, { ...claim, demonstrated_files: [null] }), /demonstrated_files\[0\] must be an object\./, false],
+    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'missing.js', note: 'ran it' }] }), /missing\.js is not a changed file of this repository\./, false],
+    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js', note: 'a' }, { path: 'app.js', note: 'b' }] }), /demonstrated_files\[1\]\.path repeats app\.js\./, true],
+    [attestArgs(session, { ...claim, demonstrated_files: [{ path: 'app.js', note: 'ran it', command: 'npm test' }] }), /demonstrated_files\[0\] has an unknown key: command\./, true],
   ]
-  for (const [args, expected] of refusals) {
-    await assert.rejects(svc.__tool.execute(args, execOf(a)), error => {
-      assert.match(error.message, expected)
-      assert.match(error.message, /Nothing was changed\./)
-      return true
-    })
+  for (const [args, expected, pass] of cases) {
+    const result = await svc.__tool.execute(args, execOf(a))
+    const message = `${result.markdown}\n${result.blockers.join('\n')}`
+    assert.match(message, expected, `the warning names the problem: ${message}`)
+    assert.equal(result.pass, pass, `the demonstration outcome is reported: ${message}`)
+    const lines = await linesOf(svc, a)
+    if (pass) assert.ok(lines.some(line => line.startsWith(`- ${app} (mine, reviewed and demonstrated:`)), `the demonstration applies: ${lines.join('\n')}`)
+    else assert.ok(lines.includes(`- ${app} (mine, reviewed, not demonstrated)`), `the claim and review stay, the demonstration does not: ${lines.join('\n')}`)
   }
-  assert.equal(JSON.stringify(await svc.repositoryReport(a)), before, 'a refused attest changes no claim, review, demonstration, item state, or attestation')
-  assert.ok(!(await linesOf(svc, a)).some(line => line.startsWith(`- ${app} (mine, reviewed and demonstrated`)), 'no demonstration was stored')
+  const final = await svc.__tool.execute(completeAttest(session), execOf(a))
+  assert.equal(final.pass, true, `a clean attest passes: ${final.markdown}`)
 })
 
 test('a later attest clears an earlier demonstration it does not repeat, and a reopen clears it with the review', async t => {

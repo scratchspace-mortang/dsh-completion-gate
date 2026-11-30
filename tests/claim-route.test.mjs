@@ -150,9 +150,9 @@ test('a claim naming a path with no record entry files it', async t => {
   await assertClaimToComplete(svc, agent, repo, 'shell.js', path.join(repo, 'shell.js'))
 })
 
-// A claim naming a path outside the covered repo files it under its owning root, including a previously
-// unseen owning root. The register scope stays separate and unchanged: register still refuses the unseen root.
-test('a claim naming a sibling path files it under the unseen sibling root, register still refuses it', async t => {
+// A claim naming a path outside the covered repo files it under its owning root, including a previously unseen owning
+// root, and register accepts that root too instead of refusing it.
+test('a claim naming a sibling path files it under the unseen sibling root, and register accepts that root', async t => {
   const repo = tempRepo()
   const sibling = tempRepo()
   const sibFile = path.join(sibling, 'sib.js')
@@ -162,13 +162,12 @@ test('a claim naming a sibling path files it under the unseen sibling root, regi
   const parent = parentOf(repo)
   parentIdleTurn(svc, parent, 1)
   const agent = agentFor(repo, parent.id)
-  await assert.rejects(
-    svc.register ? svc.register(agent, { repository_root: sibling, items: [{ name: 'Smoke', proves: 'it starts' }] }) : Promise.reject(new Error('register missing')),
-    /register refused|is not a repository/,
-    'register refuses a root with no prior entry',
-  )
+  const registered = await svc.register(agent, { repository_root: sibling, items: [{ name: 'Smoke', proves: 'it starts' }] })
+  assert.equal(registered.written, true, 'register accepts a root with no prior entry')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(sibling, '.dsh', 'verification.json'), 'utf8')).items[0].id, 'smoke', 'the sibling catalog holds the item')
   const before = await svc.repositoryReport(agent)
-  assert.deepEqual(before.repositories, [], 'no prior entry files nothing for the sibling')
+  assert.deepEqual(before.repositories.map(repo => repo.root), [sibling], 'register records the sibling root, with no changed file yet')
+  assert.deepEqual(before.repositories[0].files, [], 'no prior entry files nothing for the sibling')
   const claimed = await svc.attest(agent, {
     action: 'attest', repository_root: sibling,
     claims: [{ path: sibFile, decision: 'mine' }],
@@ -235,7 +234,7 @@ test('a stranger write never files', async t => {
 })
 
 // A successful parent mine over a child file needs recorded adoption (no claim refused, positive accepted).
-test('a parent mine over a child file without adoption is refused, with adoption is accepted', async t => {
+test('a parent mine over a child file without adoption stays unfinished, with adoption is accepted', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'child.js'), 'const child = 1\n')
   writeUnitCatalog(repo)
@@ -253,7 +252,9 @@ test('a parent mine over a child file without adoption is refused, with adoption
     demonstrated_files: [{ path: 'child.js', note: 'ran the fixture' }],
     items: [{ id: 'unit', state: 'passed' }],
   }
-  await assert.rejects(svc.attest(agent, base), /adopt/i, 'no adoption refused')
+  const unadopted = await svc.attest(agent, base)
+  assert.equal(unadopted.pass, false, 'no adoption leaves the repository unfinished')
+  assert.ok(unadopted.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(unadopted.problems)}`)
   const done = await svc.attest(agent, { ...base, adopted_files: ['child.js'] })
   assert.equal(done.pass, true, done.markdown)
   const report = await svc.repositoryReport(agent)
@@ -283,13 +284,15 @@ test('a not-mine rejection never adopts a child file', async t => {
   const afterReject = await svc.repositoryReport(agent)
   assert.equal(afterReject.repositories[0].files[0].claim, 'not-mine')
   assert.equal(afterReject.repositories[0].files[0].adopted, false, 'not-mine never adopts')
-  await assert.rejects(svc.attest(agent, {
+  const laterMine = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     claims: [{ path: 'child.js', decision: 'mine' }],
     reviewed_code_files: ['child.js'],
     demonstrated_files: [{ path: 'child.js', note: 'ran the fixture' }],
     items: [{ id: 'unit', state: 'passed' }],
-  }), /adopt/i, 'a later mine without adoption is still refused after a not-mine')
+  })
+  assert.equal(laterMine.pass, false, 'a later mine without adoption stays unfinished after a not-mine')
+  assert.ok(laterMine.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(laterMine.problems)}`)
 })
 
 // Later content changes reopen a recorded adoption.
@@ -318,12 +321,14 @@ test('a later content change reopens a recorded adoption', async t => {
   const report = await svc.repositoryReport(agent)
   assert.equal(report.repositories[0].files[0].claim, 'unclaimed', 'content change reopens the claims')
   assert.equal(report.repositories[0].files[0].adopted, false, 'content change reopens the adoption')
-  await assert.rejects(svc.attest(agent, { ...base, adopted_files: undefined }), /adopt/i, 'reopened adoption needs adopting again')
+  const reopened = await svc.attest(agent, { ...base, adopted_files: undefined })
+  assert.equal(reopened.pass, false, 'reopened adoption needs adopting again')
+  assert.ok(reopened.problems.some(problem => /adopt/i.test(problem)), `the report names the adoption: ${JSON.stringify(reopened.problems)}`)
   assert.equal((await svc.attest(agent, base)).pass, true, 're-adopting after the reopen passes')
 })
 
-// The staged filing stays atomic: a refused attest drops the claim filing with the staged copy.
-test('a refused attest drops the claim filing with the staged copy', async t => {
+// An unknown item is dropped and named, and the claim it travelled with still files.
+test('an unknown item is dropped while the claim it travelled with still files', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'shell.js'), 'export const shell = 1\n')
   writeUnitCatalog(repo)
@@ -332,13 +337,15 @@ test('a refused attest drops the claim filing with the staged copy', async t => 
   const parent = parentOf(repo)
   parentIdleTurn(svc, parent, 1)
   const agent = agentFor(repo, parent.id)
-  await assert.rejects(svc.attest(agent, {
+  const result = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     claims: [{ path: 'shell.js', decision: 'mine' }],
     items: [{ id: 'nope', state: 'passed' }],
-  }), /is not an item in this repository's catalog/, 'an unknown item refuses the attest')
+  })
+  assert.equal(result.pass, false, 'the dropped item state keeps the call from reporting a pass')
+  assert.ok(result.problems.some(problem => /is not an item in this repository's catalog/.test(problem)), `the dropped item is named: ${JSON.stringify(result.problems)}`)
   const report = await svc.repositoryReport(agent)
-  assert.deepEqual(report.repositories, [], 'the refused filing leaves no repository entry')
+  assert.equal(report.repositories[0].files[0].claim, 'mine', 'the claim still files')
 })
 
 // One named regression test each by case, asserting the public attest-to-status path.
@@ -536,11 +543,13 @@ test('regression: a never-tracked missing claim stays refused', async t => {
   const parent = parentOf(repo)
   parentIdleTurn(svc, parent, 1)
   const agent = agentFor(repo, parent.id)
-  await assert.rejects(svc.attest(agent, {
+  const typo = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     claims: [{ path: 'typo.js', decision: 'mine' }],
     items: [],
-  }), /typo\.js is not a changed file of this repository/, 'a typo name that git never tracked stays refused')
+  })
+  assert.equal(typo.pass, false, 'a dropped typo claim is not a pass')
+  assert.ok(typo.problems.some(problem => /typo\.js is not a changed file of this repository/.test(problem)), `the dropped claim is named: ${JSON.stringify(typo.problems)}`)
 })
 
 test('regression: a wildcard claim stays refused against a tracked matching file', async t => {
@@ -553,13 +562,15 @@ test('regression: a wildcard claim stays refused against a tracked matching file
   const parent = parentOf(repo)
   parentIdleTurn(svc, parent, 1)
   const agent = agentFor(repo, parent.id)
-  await assert.rejects(svc.attest(agent, {
+  const wildcard = await svc.attest(agent, {
     action: 'attest', repository_root: repo,
     claims: [{ path: 'missing*.js', decision: 'mine' }],
     items: [],
-  }), /missing\*\.js is not a changed file of this repository/, 'glob metacharacters never match a tracked file')
+  })
+  assert.equal(wildcard.pass, false, 'a dropped wildcard claim is not a pass')
+  assert.ok(wildcard.problems.some(problem => /missing\*\.js is not a changed file of this repository/.test(problem)), `the dropped claim is named: ${JSON.stringify(wildcard.problems)}`)
   const report = await svc.repositoryReport(agent)
-  assert.deepEqual(report.repositories, [], 'the refused wildcard claim files nothing')
+  assert.deepEqual(report.repositories, [], 'the dropped wildcard claim files nothing')
 })
 
 test('regression: deleted tracked file claims with absent digest', async t => {
@@ -598,16 +609,15 @@ test('regression: symlinked cwd selected as the repository is one root for revie
   const parent = parentOf(linked)
   parentIdleTurn(svc, parent, 1)
   const agent = agentFor(linked, parent.id)
-  await assert.rejects(svc.attest(agent, {
+  const reviewOnly = await svc.attest(agent, {
     action: 'attest', repository_root: linked,
     reviewed_code_files: ['a.js'],
     items: [],
-  }), error => {
-    const message = error?.errors?.join('\n') ?? String(error)
-    assert.match(message, /Add it to claims instead/, 'a review of an unfiled file in the selected root advises the claim route')
-    assert.doesNotMatch(message, /attest against/, 'the selected root is not named as a different root')
-    return true
   })
+  assert.equal(reviewOnly.pass, false, 'a review of an unfiled file is not applied')
+  const reviewProblem = reviewOnly.problems.join('\n')
+  assert.match(reviewProblem, /Add it to claims instead/, 'a review of an unfiled file in the selected root advises the claim route')
+  assert.doesNotMatch(reviewProblem, /attest against/, 'the selected root is not named as a different root')
   const done = await svc.attest(agent, {
     action: 'attest', repository_root: linked,
     claims: [{ path: 'a.js', decision: 'mine' }],

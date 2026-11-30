@@ -1186,18 +1186,20 @@ test('ticket 1: an empty catalog prints both paths and a zero count', () => {
   assert.match(text, /Catalog readable, with no items yet/, 'an empty readable catalog still says so')
 })
 
-test('ticket 1: register markdown with an archive problem names the path and problem with no success indication', () => {
+test('ticket 1: register markdown names a problem and the items it did write', () => {
   const { catalogPath, archivePath } = reportPaths()
   const text = registerMarkdown({
     path: catalogPath,
-    items: [],
+    items: [{ id: 'unit', name: 'Unit', created: true }],
     exclusion: { applied: false, reason: 'the root is not a git repository' },
-    archive: { path: archivePath, moved: [], problem: 'cannot write the archive file: EIO' },
+    archive: { path: archivePath, moved: [], problem: null },
+    problems: ['the archive could not be written (EIO), so it was left as it was.'],
   })
   assert.ok(text.includes(catalogPath), `the catalog path must be named: ${text}`)
   assert.ok(text.includes(archivePath), `the archive path must be named: ${text}`)
-  assert.ok(text.includes('cannot write the archive file: EIO'), `the archive problem must be named: ${text}`)
-  assert.doesNotMatch(text, /registered|updated/, 'a refused register shows no success indication')
+  assert.ok(text.includes('Problem: the archive could not be written (EIO)'), `the problem must be named: ${text}`)
+  assert.ok(text.includes('- unit: Unit (registered)'), `the items the call did write are listed: ${text}`)
+  assert.doesNotMatch(text, /refused/, 'register never reports a refusal')
 })
 
 test('ticket 1: register markdown without an archive problem names the archive path', () => {
@@ -1249,7 +1251,7 @@ test('review round 1: an unreadable archive is surfaced in the advisory with rep
   assert.ok(text.includes(archivePath), `the advisory must name the archive path: ${text}`)
   assert.ok(text.includes('the file is not valid JSON: boom'), `the advisory must name the cause: ${text}`)
   assert.match(text, /Repair the archive/, 'the advisory must give repair guidance')
-  assert.match(text, /do not register items until/i, 'the advisory must say not to register until the archive reads again')
+  assert.match(text, /no item is archived and the active catalog keeps them/i, 'the advisory says what a register does while the archive is unreadable')
   assert.match(text, /repair the verification archive/i, 'the next step must repair the archive before registering')
 })
 
@@ -1421,16 +1423,14 @@ function registerThroughTool(svc, agent, repo) {
   return svc.__tool.execute({ action: 'register', repository_root: repo, items: [{ name: 'Incoming', proves: 'Incoming proves.' }] }, { agent, signal: new AbortController().signal })
 }
 
-function assertFailureMarkdown(markdown, { catalogPath, archivePath, cause }) {
-  assert.ok(markdown.includes(catalogPath), `the catalog path must be named: ${markdown}`)
-  assert.ok(markdown.includes(archivePath), `the archive path must be named: ${markdown}`)
-  assert.match(markdown, /Archive problem:/, 'the failure is named')
+function assertProblemMarkdown(markdown, { path: named, cause }) {
+  assert.ok(markdown.includes(named), `the failing path must be named: ${markdown}`)
+  assert.match(markdown, /Problem: /, 'the failure is named as a problem')
   assert.ok(markdown.includes(cause), `the cause must be named: ${markdown}`)
-  assert.doesNotMatch(markdown, /registered|updated/, 'a refused register shows no success indication')
-  assert.doesNotMatch(markdown, /^- incoming:/m, 'no incoming item is listed as written')
+  assert.doesNotMatch(markdown, /refused/, 'register never reports a refusal')
 }
 
-test('ticket 3: register through the tool handler renders an unreadable archive as failure markdown', async () => {
+test('ticket 3: register through the tool handler reports an unreadable archive and still writes its item', async () => {
   const repo = changedRepo('tool-unreadable-archive')
   const svc = service()
   const agent = agentFor(repo)
@@ -1440,13 +1440,11 @@ test('ticket 3: register through the tool handler renders an unreadable archive 
   fs.mkdirSync(path.join(repo, '.dsh'), { recursive: true })
   fs.writeFileSync(archivePath, '{"version": 1, "items": [\n')
   const result = await registerThroughTool(svc, agent, repo)
-  assertFailureMarkdown(result.markdown, {
-    catalogPath: path.join(repo, '.dsh', 'verification.json'), archivePath,
-    cause: 'the file is not valid JSON',
-  })
+  assertProblemMarkdown(result.markdown, { path: archivePath, cause: 'the file is not valid JSON' })
+  assert.match(result.markdown, /^- incoming: Incoming \(registered\)$/m, 'the incoming item is written and listed')
 })
 
-test('ticket 3: register through the tool handler renders an archive-write failure as failure markdown', async () => {
+test('ticket 3: register through the tool handler reports an archive-write failure and still writes its item', async () => {
   const repo = changedRepo('tool-archive-write-failure')
   const svc = service()
   const agent = agentFor(repo)
@@ -1457,14 +1455,14 @@ test('ticket 3: register through the tool handler renders an archive-write failu
   let result
   try { result = await registerThroughTool(svc, agent, repo) }
   finally { restore() }
-  assertFailureMarkdown(result.markdown, {
-    catalogPath: path.join(repo, '.dsh', 'verification.json'),
-    archivePath: path.join(repo, '.dsh', 'verification-archive.json'),
+  assertProblemMarkdown(result.markdown, {
+    path: path.join(repo, '.dsh', 'verification-archive.json'),
     cause: 'simulated rename failure',
   })
+  assert.match(result.markdown, /^- incoming: Incoming \(registered\)$/m, 'the incoming item is written and listed')
 })
 
-test('ticket 3: register through the tool handler renders an active-write failure as failure markdown', async () => {
+test('ticket 3: register through the tool handler reports an active-write failure and still applies what it can', async () => {
   const repo = changedRepo('tool-active-write-failure')
   const svc = service()
   const agent = agentFor(repo)
@@ -1476,17 +1474,16 @@ test('ticket 3: register through the tool handler renders an active-write failur
   let result
   try { result = await registerThroughTool(svc, agent, repo) }
   finally { restore() }
-  // The archive move is durable, so the stale item is a duplicate until the retry; either way the markdown names the
-  // failing catalog path and cause with no success indication.
-  assertFailureMarkdown(result.markdown, {
-    catalogPath, archivePath: path.join(repo, '.dsh', 'verification-archive.json'),
+  assertProblemMarkdown(result.markdown, {
+    path: catalogPath,
     cause: 'simulated rename failure',
   })
+  assert.match(result.markdown, /^- incoming: Incoming \(registered\)$/m, 'the incoming item is written by the pass that follows the failed write')
 })
 
 // Review finding P3 (catalog-spam): advisory instructions must respect an unreadable archive. A new session with only
 // an unreadable archive must not be told to adopt/register; it must be directed to repair the archive first.
-test('review P3: a new session with only an unreadable archive repairs the archive before any adoption or registration', () => {
+test('review P3: a new session with only an unreadable archive defers adoption and archiving until it reads again', () => {
   const { catalogPath, archivePath } = reportPaths()
   const repo = reportRepo({ catalog: { path: catalogPath, state: 'readable', items: [], problem: null } })
   repo.introduced = false
@@ -1499,12 +1496,12 @@ test('review P3: a new session with only an unreadable archive repairs the archi
   assert.ok(intro.includes(archivePath), `the introduction must name the unreadable archive: ${intro}`)
   assert.match(intro, /verification archive.*cannot be read/, 'the introduction must say the archive cannot be read')
   assert.match(intro, /Repair it so it reads again/i, 'the introduction must direct repair of the archive')
-  assert.match(intro, /do not register items until/i, 'the introduction must defer registration until the archive reads again')
+  assert.match(intro, /no item is archived and the active catalog keeps them/i, 'the introduction says what happens while the archive is unreadable')
   assertAdvisory(text)
 })
 
 // Review finding P3 (catalog-spam): when both catalog and archive are unreadable, the next step must name BOTH repairs
-// before any registration, because registering still refuses until the archive is repaired too.
+// because a register cannot archive items until the archive is repaired too.
 // Ticket personal#0k21 (hourly throttle core, Q1/Q2/Q4): the first advisory in a
 // session speaks at once and starts the hour; a second non-credential stop inside
 // the hour stays silent and is held.

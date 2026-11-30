@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+Advisory register and attest: the gate never refuses the model's own call.
+
+- `register` and `attest` always apply what they can and report the rest as warnings. A result reports `pass: false` when anything was left out or the repository still owes work, and the same text appears in `blockers` and as `Warning:` lines.
+- `register` accepts an unseen root and any existing directory, reports a missing or non-directory root as a problem, and writes nothing only when no valid item is given.
+- A corrupt catalog is preserved as `verification.json.broken-<ISO stamp>` and a new catalog is written beside it. Stale items (updated more than two days ago) still archive, and the archived ids are reported. An unreadable archive is reported and no item is archived in that pass; a duplicate that cannot be reconciled stays in both files.
+- `attest` no longer refuses: a malformed entry, unknown key, unfiled path, unknown item id, unreadable file, or nested repository with no readable HEAD is named in `blockers` and left out, while every other entry is applied. A demonstration with an empty note is dropped and the claim and review still apply. An unreadable catalog reports its problem and the claim, review, and demonstration still apply.
+- Overlapping group, exact, or repeated values report the overlap and the first entry wins. Claiming a child-written file `mine` applies; the report names it as written by another session and not adopted, with `adopted_files` or `adoptedChildIds` as the adoption route.
+
 Hourly advisory throttle: at most one non-credential advisory per session per hour, with held-facts delivery.
 
 - A non-credential advisory speaks at most once per session per hour. The first advisory speaks at once and starts the hour; a later prompt inside the hour stays silent and holds its advisory facts (the latest throttled facts replace older ones), which speak at the first prompt-eligible stop at or after the hour. The one-per-prompt bound still applies first.
