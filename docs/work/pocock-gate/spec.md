@@ -73,7 +73,7 @@ An item is a commitment the model makes: a test suite, a build, a typecheck, a m
 { "version": 1, "items": [ { "id", "name", "proves", "command", "addedAt", "updatedAt" } ] }
 ```
 
-The id is a stable slug derived from the name at creation and kept across updates. Registering an item with an existing name updates its comment and command and keeps its id. A catalog that cannot be read is reported and never overwritten. The catalog is operator-readable knowledge, not execution input.
+The id is a stable slug derived from the name at creation and kept across updates. Registering an item with an existing name updates its comment and command and keeps its id. A catalog that cannot be read is reported and preserved: a register renames it to `verification.json.broken-<ISO stamp>` and writes a new catalog beside it. The catalog is operator-readable knowledge, not execution input.
 
 Before writing the catalog for the first time in a repository, the gate appends `.dsh/` to that repository's local exclude file when one can be resolved with git. It does not edit the tracked `.gitignore`. A repository without git gets its catalog and no exclusion.
 
@@ -83,7 +83,7 @@ The model reads the catalog through the instructions in `AGENTS.md` and the firs
 
 One attestation call covers one repository. It carries the claims for that repository's changed files (each path with a mine or not-mine decision), the reviewed code files, a boolean documentation check, and one state per catalog item. A claimed file is a code file when its path is not documentation by the existing extension and basename rule; every claimed code file must appear in the reviewed code files. The documentation check is required when a changed documentation file is claimed or still unclaimed. An item state is `passed` when the model ran it and it passed, and `assumed` when it did not run it and gave a reason; a failed or unreported item is unfinished.
 
-A malformed call changes nothing and returns the schema error. A well-formed but incomplete call is stored and returns the remaining problems, so the model can correct and attest again. The gate never verifies the claims, never checks that a command ran, and never compares the report with tool events.
+A malformed entry is dropped with a warning and every other entry applies; the call is never refused. A well-formed but incomplete call is stored and returns the remaining problems, so the model can correct and attest again. The gate never verifies the claims, never checks that a command ran, and never compares the report with tool events.
 
 Attestation is the last action of a turn by instruction. Code that changes after it is handled by reopening, not by asking the model to attest mid-turn.
 

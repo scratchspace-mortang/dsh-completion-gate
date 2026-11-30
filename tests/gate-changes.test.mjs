@@ -604,8 +604,8 @@ test('an unreadable nested HEAD is reported at the stop, and the attestation hol
 })
 
 // The first HEAD read of a nested repository fails, so no earlier HEAD stands in for it. An attest made in that
-// window must bind nothing: it throws with its own refusal message, and one attest after recovery passes.
-test('an attest during a first nested HEAD read failure binds nothing, and one attest after recovery passes', async t => {
+// window records the claim, drops the review and demonstration with a warning, and one attest after recovery passes.
+test('an attest during a first nested HEAD read failure records the claim and passes after recovery', async t => {
   const repo = tempRepo(t)
   const child = path.join(repo, 'nested')
   fs.mkdirSync(child)
@@ -632,7 +632,7 @@ test('an attest during a first nested HEAD read failure binds nothing, and one a
     announce(svc, 'session-1', 5, 80, [file('nested')], repo)
     const partial = await svc.attest(agent, attestation)
     assert.equal(partial.pass, false, 'the attest during the HEAD read failure is not a pass')
-    assert.match(partial.markdown, /Nested repository nested has no readable HEAD yet/, 'the warning names the nested HEAD')
+    assert.match(partial.markdown, /cannot be read \(its nested repository HEAD\)/, 'the warning names the nested HEAD')
     // The claim is recorded; the review and the demonstration are not, because the placeholder identity cannot be verified.
     const refused = await svc.repositoryReport(agent)
     const childEntry = refused.repositories.find(repository => repository.root === child)
@@ -922,7 +922,7 @@ test('T2 a batch with one unresolvable name still applies its valid entry', asyn
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
-test('T2 a before_commit decision other than not-mine is refused with the value named', async t => {
+test('T2 a before_commit decision other than not-mine is dropped with the value named', async t => {
   // 'maybe' is a value the fixed wording 'not-mine' cannot contain, so a dropped interpolation fails this test.
   const errors = attestSchemaErrors({ repository_root: process.cwd(), claims: [{ before_commit: 'abc123', decision: 'maybe' }] })
   assert.ok(errors.some(error => error.includes('"maybe"')), `the validator must name the quoted decision value: ${errors.join('; ')}`)
@@ -940,6 +940,19 @@ test('T2 a before_commit decision other than not-mine is refused with the value 
     assert.ok(batch, 'the tool schema publishes a before_commit claims branch')
     assert.deepEqual(batch.properties.decision.enum ?? [batch.properties.decision.const], ['not-mine'], 'the tool schema constrains a before_commit decision to not-mine')
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+})
+
+test('T2 a before_commit entry decided mine is dropped instead of applied as not-mine', async t => {
+  const { repo, before } = historyRepo(t)
+  const svc = service()
+  try {
+    const agent = agentFor(repo)
+    await fileAndClaimMine(svc, agent, repo)
+    const result = await svc.attest(agent, { action: 'attest', repository_root: repo, claims: [{ before_commit: before, decision: 'mine' }] })
+    assert.equal(claimByPath(svc, agent)['old.js'], 'mine', 'the path is not cleared by a claim the model did not make')
+    assert.equal(result.pass, false, 'the dropped claim keeps the call from reporting a pass')
+    assert.match(result.markdown, /before_commit entry \(got "mine"\)/, 'the warning names the decision it dropped')
+  } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
 test('T2 claims validate key presence and agree with the published oneOf schema', async t => {
@@ -1093,7 +1106,7 @@ test('T2 before_commit keeps a glob path clear when a glob-matched sibling is di
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
-test('T2 before_commit refuses an unreadable per-path history naming the repository and path', async t => {
+test('T2 before_commit reports an unreadable per-path history naming the repository and path', async t => {
   const repo = tempRepo(t)
   fs.writeFileSync(path.join(repo, 'old.js'), 'const old = 1\n')
   fs.mkdirSync(path.join(repo, 'sub'))
@@ -1132,7 +1145,7 @@ test('T2 before_commit refuses an unreadable per-path history naming the reposit
   }
 })
 
-test('T2 before_commit refuses an unreadable uncommitted state naming the path, repository, and commit', async t => {
+test('T2 before_commit reports an unreadable uncommitted state naming the path, repository, and commit', async t => {
   const { repo, before } = historyRepo(t)
   const svc = service()
   const indexPath = path.join(repo, '.git', 'index')
@@ -1161,7 +1174,7 @@ test('T2 before_commit refuses an unreadable uncommitted state naming the path, 
   }
 })
 
-test('T2 before_commit refuses a merge-base error other than the not-ancestor answer', async t => {
+test('T2 before_commit reports a merge-base error other than the not-ancestor answer', async t => {
   const { repo, before } = historyRepo(t)
   const svc = service()
   const shimDir = fs.realpathSync(fs.mkdtempSync(path.join(workRoot, 'cg-gate-gitshim-')))

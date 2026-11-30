@@ -536,7 +536,7 @@ test('regression: staged deletion with a tab in the filename claims with absent 
   assert.equal(entry.key, 'absent', 'the staged deletion keeps the absent digest')
 })
 
-test('regression: a never-tracked missing claim stays refused', async t => {
+test('regression: a never-tracked missing claim is dropped and reported', async t => {
   const repo = tempRepo()
   const svc = service()
   t.after(() => fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }))
@@ -552,7 +552,7 @@ test('regression: a never-tracked missing claim stays refused', async t => {
   assert.ok(typo.problems.some(problem => /typo\.js is not a changed file of this repository/.test(problem)), `the dropped claim is named: ${JSON.stringify(typo.problems)}`)
 })
 
-test('regression: a wildcard claim stays refused against a tracked matching file', async t => {
+test('regression: a wildcard claim is dropped against a tracked matching file', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'missing1.js'), 'export const missing1 = 1\n')
   git(repo, ['add', '-A'])
@@ -633,7 +633,7 @@ test('regression: symlinked cwd selected as the repository is one root for revie
 
 // T1 (OCR-CODE-T1-R1-1): with a symlinked working directory selected as the repository,
 // filed paths are canonical (the link is resolved), so a group stem must be canonicalized
-// the same way an exact value is or the group reaches nothing and is refused.
+// the same way an exact value is, or the group reaches nothing and is reported.
 test('T1 a group in a symlinked-cwd root reaches the canonical filed paths', async t => {
   fs.mkdirSync(workRoot, { recursive: true })
   const real = fs.realpathSync(fs.mkdtempSync(path.join(workRoot, 'cg-symlink-group-')))

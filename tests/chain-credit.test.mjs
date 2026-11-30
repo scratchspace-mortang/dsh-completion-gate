@@ -318,8 +318,8 @@ function writeUnitCatalog(repo) {
 }
 
 // F1: a credited file carries its writer; claiming it mine without a recorded
-// adoption is refused, and with an explicit adoption it is accepted.
-test('claiming a credited child write mine without adoption is refused, with adoption is accepted', async t => {
+// adoption is reported as missing, and with an explicit adoption it is accepted.
+test('claiming a credited child write mine without adoption applies, with adoption is accepted', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'child.js'), 'const child = 1\n')
   writeUnitCatalog(repo)
@@ -481,7 +481,7 @@ test('a corrupt retained marker is named as a warning with unknown coverage', as
 // Per-operation provenance: a second child writer on the same unchanged path
 // does not ride the first writer's adoption. The attestation digest binds the
 // credited provenance, so the second write reopens the repository, and a new
-// attest without adopted_files is refused until the new provenance is adopted.
+// attest without adopted_files is reported as not adopted until the new provenance is adopted.
 test('a second child writer on the same unchanged path does not ride the first adoption', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'shared.js'), 'const same = 1\n')
@@ -957,7 +957,7 @@ test('T3 naming one child records only that child provenance on a shared path', 
 })
 
 // OCR-4: writer-id equality, not a prefix match. child-10 must not be adopted
-// by naming child-1, and the refusal must name the child-10 provenance.
+// by naming child-1, and the problem must name the child-10 provenance.
 test('T3 a prefix-sharing child id is not adopted by naming a shorter child id', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'shared.js'), 'const shared = 1\n')
@@ -1000,9 +1000,9 @@ test('T3 a writer id containing a hash is parsed before the last hash', async t 
   })
 })
 
-// OCR-3: every adoption refusal names both recorded routes, so a model that
+// OCR-3: every adoption problem names both recorded routes, so a model that
 // named a child which did not cover the path is told about the other route.
-test('T3 an adoption refusal names both adopted_files and adoptedChildIds', async t => {
+test('T3 an adoption problem names both adopted_files and adoptedChildIds', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'shared.js'), 'const shared = 1\n')
   await withCleanup(service(), async svc => {
@@ -1052,11 +1052,11 @@ test('T3 an unadopted status problem names both adoption routes', () => {
   assert.match(problem, /adoptedChildIds/, `the status problem names adoptedChildIds: ${problem}`)
 })
 
-// OCR-3 round 2: the docs_checked adoption refusal must name both routes on its
-// own clause, not just on the sibling claiming-it-mine clause in the same refusal.
+// OCR-3 round 2: the docs_checked adoption problem must name both routes on its
+// own clause, not just on the sibling claiming-it-mine clause in the same problem.
 // The clause is isolated by line so a mutant that touches only the docs site dies
 // here even while the shared-constant test stays green.
-test('T3 a docs_checked adoption refusal names both adoption routes', async t => {
+test('T3 a docs_checked adoption problem names both adoption routes', async t => {
   const repo = tempRepo()
   fs.writeFileSync(path.join(repo, 'doc.md'), '# Doc\n')
   writeUnitCatalog(repo)

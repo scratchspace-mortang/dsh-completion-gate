@@ -4,10 +4,10 @@
 
 Advisory register and attest: the gate never refuses the model's own call.
 
-- `register` and `attest` always apply what they can and report the rest as warnings. A result reports `pass: false` when anything was left out or the repository still owes work, and the same text appears in `blockers` and as `Warning:` lines.
+- `register` and `attest` always apply what they can and report the rest as warnings. An attest reports `pass: false` when anything was left out or the repository still owes work; its repository obligations print under `Problems:` and its plan problems also print as `Warning:` lines. A register result is `pass: null`, has no `blockers`, and prints its problems as `Problem:` lines with `Nothing was written.` when it wrote nothing.
 - `register` accepts an unseen root and any existing directory, reports a missing or non-directory root as a problem, and writes nothing only when no valid item is given.
 - A corrupt catalog is preserved as `verification.json.broken-<ISO stamp>` and a new catalog is written beside it. Stale items (updated more than two days ago) still archive, and the archived ids are reported. An unreadable archive is reported and no item is archived in that pass; a duplicate that cannot be reconciled stays in both files.
-- `attest` no longer refuses: a malformed entry, unknown key, unfiled path, unknown item id, unreadable file, or nested repository with no readable HEAD is named in `blockers` and left out, while every other entry is applied. A demonstration with an empty note is dropped and the claim and review still apply. An unreadable catalog reports its problem and the claim, review, and demonstration still apply.
+- `attest` no longer refuses: a malformed entry, unknown key, unfiled path, unknown item id, unreadable file, a path the OS refuses, or a nested repository with no readable HEAD is dropped and named in the markdown warnings (a plan problem also reaches `blockers`), while every other entry is applied. A demonstration with an empty note is dropped and the claim and review still apply. An unreadable catalog reports its problem and the claim, review, and demonstration still apply.
 - Overlapping group, exact, or repeated values report the overlap and the first entry wins. Claiming a child-written file `mine` applies; the report names it as written by another session and not adopted, with `adopted_files` or `adoptedChildIds` as the adoption route.
 
 Hourly advisory throttle: at most one non-credential advisory per session per hour, with held-facts delivery.

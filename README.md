@@ -208,7 +208,7 @@ The tool has three actions.
 - `attest` records one repository's claims, reviews, demonstrations, documentation check, and item states, then returns that repository's report. It starts no check.
 - `status` returns the per-repository report for the session. It starts no check and sends no message.
 
-`register` and `attest` both require `repository_root`.
+`repository_root` is optional on both actions. It falls back to the session working directory with a warning, and any existing directory is accepted, including one this session has not changed.
 
 Example attest call:
 

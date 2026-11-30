@@ -295,8 +295,8 @@ test('a cross-repository entry names the owning root instead of promising the cl
   assert.equal(accepted.pass, true, `an attest against the owning root completes: ${JSON.stringify(accepted.blockers)}`)
 })
 
-// A review-only refusal over a typo name (no file on disk, never tracked) must
-// not promise the claim route, because the claim route refuses that name too
+// A review-only entry over a typo name (no file on disk, never tracked) must
+// not promise the claim route, because the claim route cannot file that name either
 // (stagedAttest skips a missing name git never tracked). It takes the same
 // no-action wording a claim takes, so the two messages no longer contradict.
 test('a review-only attest over a nonexistent untracked path names the typo and records nothing', async t => {
@@ -564,7 +564,7 @@ test('two different exact spellings of one filed path report the overlap and app
   assert.equal(entry.adopted, false, 'no adopted state was written')
 })
 
-// T1 (OCR-CODE-T1-R2-2): reviewed_code_files has no schema duplicate refusal, so two identical
+// T1 (OCR-CODE-T1-R2-2): reviewed_code_files has no schema duplicate check, so two identical
 // exact spellings of one credited path must still produce one problem line for the path, not one
 // per spelling. The plan deduplicates reviewed paths, so the report names each path once.
 test('duplicate exact reviews of a child-written file emit one problem for the path', async t => {
