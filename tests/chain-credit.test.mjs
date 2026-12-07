@@ -427,6 +427,49 @@ test('a broken chain over a write the gate cannot name still reads unknown', asy
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
+// A retained marker written before the root rule carries no parent link. It must
+// restore as the root its live header says it is, not as a delegated writer with
+// a missing ancestor, or every restart would resurrect the false gap.
+test('a retained marker with no parent link restores as a root', async t => {
+  const repo = tempRepo()
+  const first = service()
+  const settingsDir = first.__testSettingsDir
+  try {
+    const parent = parentOf(repo)
+    parentIdleTurn(first, parent, 1)
+    // The tracker reads its markers from the settings directory itself.
+    fs.mkdirSync(settingsDir, { recursive: true })
+    fs.writeFileSync(path.join(settingsDir, 'completion-gate-credited-review-1.json'), JSON.stringify({
+      version: 1, writerId: 'review-1', parentId: null, cwd: repo, chain: ['review-1'], complete: false,
+      turns: [{ turn: 1, ended: true, paths: ['orphan.js'] }],
+    }, null, 2) + '\n')
+    const second = service({ settingsDir })
+    second.__testSettingsDir = settingsDir
+    parentIdleTurn(second, parent, 1)
+    const report = await second.repositoryReport(agentFor(repo, parent.id))
+    assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `a rooted marker is not unknown coverage: ${JSON.stringify(report.notices)}`)
+  } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
+})
+
+// The notice states what the walk established and nothing more: it names where
+// the chain stopped and never promises that restoring a record will fix it.
+test('the coverage notice promises no remedy', async t => {
+  const repo = tempRepo()
+  const svc = service()
+  try {
+    const parent = parentOf(repo)
+    const orphan = childOf(repo, 'missing-middle', 'orphan-text', 2)
+    parentIdleTurn(svc, parent, 1)
+    writerTurn(svc, orphan, 1, 'lost.js')
+    const report = await svc.repositoryReport(agentFor(repo, parent.id))
+    const notice = report.notices.find(n => /Coverage unknown/.test(n))
+    assert.ok(notice, 'the notice is present')
+    assert.match(notice, /orphan-text/, 'the notice names the writer')
+    assert.match(notice, /missing-middle/, 'the notice names where the chain stopped')
+    assert.doesNotMatch(notice, /restored|until that record/, `the notice promises no remedy: ${notice}`)
+  } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
+})
+
 // F4: a late-arriving ancestor header must update the descendant marker, so a
 // restart still completes the chain.
 test('a late ancestor header updates the descendant marker before a restart', async t => {
