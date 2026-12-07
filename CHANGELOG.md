@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-Coverage unknown names only the writes it actually lost.
+A session with no parent link is a root, not an orphaned writer.
 
-- A dispatched writer whose parent chain is incomplete no longer raises the coverage-unknown notice when its turns named no path. Such a writer credits no file, so it has nothing to lose: the notice is now reserved for a writer whose named writes cannot be filed, which is the case it describes. A host that creates review writer sessions with no parent link therefore stops reporting a gap it never had.
-- The notice names the writer and the ancestor whose link is missing instead of describing the class in the abstract, so the reader knows which record has to come back. The status carries one notice per unnamed writer.
+- A session header carrying the subagent origin but no parent link is no longer read as a delegated writer whose ancestor is missing. The host creates its own review sessions in exactly that shape (origin `subagent`, delegation depth 0, no `parentSession`), so the coverage-unknown notice fired on every status of a session that had lost nothing. A retained marker records the same link, so it reads the same way.
+- The notice names the writer and where its chain stopped instead of asserting a missing record and a remedy. The walk establishes only that a link did not resolve: the ancestor may simply not be observed yet, so the text claims no loss and promises no restoration.
+- The broken-chain test stays the broken chain alone, never "this writer named no path": a dispatched writer that changed a file through `bash` or `run_code` names no path, and that unnamed write is what the notice exists for.
 
 Advisory register and attest: the gate never refuses the model's own call.
 

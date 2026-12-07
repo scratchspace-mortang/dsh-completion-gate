@@ -392,20 +392,38 @@ test('parent disposal before attestation retains the marker for a restart', asyn
   } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
 })
 
-// A writer that names no path credits no file, so its broken chain creates no
-// coverage gap: the notice is reserved for writes that cannot be filed.
-test('a writer with no named write leaves coverage clean even with no parent', async t => {
+// The host creates its own review sessions with the subagent origin and no
+// parent link. Such a session is a root, not a delegated writer with a missing
+// ancestor, so it must never raise the coverage notice.
+test('a review session with no parent link is a root and leaves coverage clean', async t => {
   const repo = tempRepo()
   const svc = service()
   try {
     const parent = parentOf(repo)
-    const ghost = childOf(repo, 'parent-never-seen', 'ghost-1', 1)
+    const review = sessionOf('review-1', { cwd: repo, origin: 'subagent', delegationDepth: 0 })
     parentIdleTurn(svc, parent, 1)
-    svc.publish(ghost, 'turn/start', { turn: 1 })
-    svc.publish(ghost, 'turn/end', { turn: 1 })
+    writerTurn(svc, review, 1, 'orphan.js')
     const report = await svc.repositoryReport(agentFor(repo, parent.id))
-    assert.deepEqual(report.repositories, [], 'a writer with no path files nothing')
-    assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `no named write leaves no gap: ${JSON.stringify(report.notices)}`)
+    assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `a root session is not unknown coverage: ${JSON.stringify(report.notices)}`)
+  } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
+})
+
+// A dispatched writer that changes a file through bash or run_code names no
+// path, and that unnamed write is the one the notice exists for: a broken
+// chain over it must still read unknown, never clean.
+test('a broken chain over a write the gate cannot name still reads unknown', async t => {
+  const repo = tempRepo()
+  fs.writeFileSync(path.join(repo, 'shelled.js'), 'const shelled = 1\n')
+  const svc = service()
+  try {
+    const parent = parentOf(repo)
+    const orphan = childOf(repo, 'missing-middle', 'orphan-shell', 2)
+    parentIdleTurn(svc, parent, 1)
+    svc.publish(orphan, 'turn/start', { turn: 1 })
+    svc.publish(orphan, 'turn/end', { turn: 1 })
+    const report = await svc.repositoryReport(agentFor(repo, parent.id))
+    assert.deepEqual(report.repositories, [], 'an unnamed orphan write files nothing')
+    assert.ok(report.notices.some(notice => /Coverage unknown/.test(notice)), `an unnamed write must not read clean: ${JSON.stringify(report.notices)}`)
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
