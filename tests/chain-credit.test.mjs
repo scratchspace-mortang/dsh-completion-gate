@@ -451,6 +451,75 @@ test('a retained marker with no parent link restores as a root', async t => {
   } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
 })
 
+// Two markers can name one chain. Each writer's own entry must keep its own
+// marker's working directory, and a marker must never overwrite an ancestor
+// another marker owns, or a credited path is resolved against the wrong root.
+test('two markers over one chain keep their own working directories', async t => {
+  const midRoot = tempRepo()
+  const leafRoot = tempRepo()
+  const first = service()
+  const settingsDir = first.__testSettingsDir
+  try {
+    const parent = parentOf(midRoot)
+    parentIdleTurn(first, parent, 1)
+    fs.mkdirSync(settingsDir, { recursive: true })
+    const marker = (name, payload) => fs.writeFileSync(path.join(settingsDir, name), JSON.stringify(payload, null, 2) + '\n')
+    // The writer ids are chosen so the ancestor's marker is read FIRST: the leaf
+    // marker then walks the same chain afterwards, which is the order that lets a
+    // descendant's marker overwrite an ancestor's entry.
+    marker('completion-gate-credited-a-mid-1.json', { version: 1, writerId: 'a-mid-1', parentId: parent.id, cwd: midRoot, chain: ['a-mid-1', parent.id], complete: true, turns: [{ turn: 1, ended: true, paths: ['mid.js'] }] })
+    marker('completion-gate-credited-z-leaf-1.json', { version: 1, writerId: 'z-leaf-1', parentId: 'a-mid-1', cwd: leafRoot, chain: ['z-leaf-1', 'a-mid-1', parent.id], complete: true, turns: [{ turn: 1, ended: true, paths: ['leaf.js'] }] })
+    const second = service({ settingsDir })
+    second.__testSettingsDir = settingsDir
+    parentIdleTurn(second, parent, 1)
+    const report = await second.repositoryReport(agentFor(midRoot, parent.id))
+    const filed = report.repositories.flatMap(repo => repo.files.map(file => file.absolute)).sort()
+    assert.deepEqual(filed, [path.join(midRoot, 'mid.js'), path.join(leafRoot, 'leaf.js')].sort(), `each marker resolves against its own cwd: ${JSON.stringify(filed)}`)
+  } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
+})
+
+// A writer that changed a file through bash or run_code records no path, and its
+// recorder entry exists only once a call reached the gate. The steady state is a
+// status before that call, so the walk must visit lineage writers too, not only
+// those holding credited paths.
+test('an unnamed write is named in the steady state, after an earlier status', async t => {
+  const repo = tempRepo()
+  fs.writeFileSync(path.join(repo, 'big.js'), 'const big = 1\n')
+  const svc = service()
+  try {
+    const parent = parentOf(repo)
+    const orphan = childOf(repo, 'missing-middle', 'orphan-steady', 2)
+    const agent = agentFor(repo, parent.id)
+    parentIdleTurn(svc, parent, 1)
+    await svc.repositoryReport(agent)
+    svc.publish(orphan, 'turn/start', { turn: 1 })
+    svc.publish(orphan, 'tool/call', { turn: 1, name: 'run_code', arguments: JSON.stringify({ code: "await tools.write({file_path:'big.js',content:'x'})", description: 'write' }) })
+    svc.publish(orphan, 'turn/end', { turn: 1 })
+    const report = await svc.repositoryReport(agent)
+    assert.ok(report.notices.some(notice => /Coverage unknown/.test(notice)), `the steady state names the unnamed write: ${JSON.stringify(report.notices)}`)
+    await svc.stopping({ agent, turn: 1 })
+    assert.equal(agent.steers.length, 1, 'the stop advisory carries it')
+    assert.match(agent.steers[0].content[0].text, /Coverage unknown/, 'the advisory names coverage')
+  } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
+})
+
+// A chain link the walk never saw as a session has not written anything, so it
+// must never appear as a writer that lost coverage.
+test('a chain placeholder is not reported as a writer', async t => {
+  const repo = tempRepo()
+  const svc = service()
+  try {
+    const parent = parentOf(repo)
+    const orphan = childOf(repo, 'never-a-session', 'orphan-ph', 2)
+    parentIdleTurn(svc, parent, 1)
+    writerTurn(svc, orphan, 1, 'lost-ph.js')
+    const report = await svc.repositoryReport(agentFor(repo, parent.id))
+    const notices = report.notices.filter(notice => /Coverage unknown/.test(notice))
+    assert.equal(notices.some(notice => /dispatched writer never-a-session/.test(notice)), false, `a placeholder is not a writer: ${JSON.stringify(notices)}`)
+    assert.ok(notices.some(notice => /dispatched writer orphan-ph/.test(notice)), 'the real writer is still named')
+  } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
+})
+
 // The notice states what the walk established and nothing more: it names where
 // the chain stopped and never promises that restoring a record will fix it.
 test('the coverage notice promises no remedy', async t => {
