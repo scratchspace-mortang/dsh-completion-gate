@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Coverage unknown names only the writes it actually lost.
+
+- A dispatched writer whose parent chain is incomplete no longer raises the coverage-unknown notice when its turns named no path. Such a writer credits no file, so it has nothing to lose: the notice is now reserved for a writer whose named writes cannot be filed, which is the case it describes. A host that creates review writer sessions with no parent link therefore stops reporting a gap it never had.
+- The notice names the writer and the ancestor whose link is missing instead of describing the class in the abstract, so the reader knows which record has to come back. The status carries one notice per unnamed writer.
+
 Advisory register and attest: the gate never refuses the model's own call.
 
 - `register` and `attest` always apply what they can and report the rest as warnings. An attest reports `pass: false` when anything was left out or the repository still owes work; its repository obligations print under `Problems:` and its plan problems also print as `Warning:` lines. A register result is `pass: null`, has no `blockers`, and prints its problems as `Problem:` lines with `Nothing was written.` when it wrote nothing.

@@ -308,6 +308,9 @@ test('an incomplete parent chain leaves coverage unknown rather than clean', asy
     const report = await svc.repositoryReport(agentFor(repo, parent.id))
     assert.deepEqual(report.repositories, [], 'an orphaned write files nothing')
     assert.ok(report.notices.some(notice => /Coverage unknown/.test(notice)), `status names coverage unknown, not clean: ${JSON.stringify(report.notices)}`)
+    // The notice names the writer and the ancestor whose link is missing, so the
+    // reader knows which record has to come back; a count alone cannot be acted on.
+    assert.ok(report.notices.some(notice => notice.includes('orphan-1') && notice.includes('missing-middle')), `the notice names the writer and the missing link: ${JSON.stringify(report.notices)}`)
   } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
@@ -387,6 +390,23 @@ test('parent disposal before attestation retains the marker for a restart', asyn
     const report = await secondSvc.repositoryReport(agentFor(repo, parent.id))
     assert.deepEqual(filesOf(report), [path.join(repo, 'kept.js')], 'an unattested parent disposal must not delete the recoverable marker')
   } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
+})
+
+// A writer that names no path credits no file, so its broken chain creates no
+// coverage gap: the notice is reserved for writes that cannot be filed.
+test('a writer with no named write leaves coverage clean even with no parent', async t => {
+  const repo = tempRepo()
+  const svc = service()
+  try {
+    const parent = parentOf(repo)
+    const ghost = childOf(repo, 'parent-never-seen', 'ghost-1', 1)
+    parentIdleTurn(svc, parent, 1)
+    svc.publish(ghost, 'turn/start', { turn: 1 })
+    svc.publish(ghost, 'turn/end', { turn: 1 })
+    const report = await svc.repositoryReport(agentFor(repo, parent.id))
+    assert.deepEqual(report.repositories, [], 'a writer with no path files nothing')
+    assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `no named write leaves no gap: ${JSON.stringify(report.notices)}`)
+  } finally { fs.rmSync(svc.__testSettingsDir, { recursive: true, force: true }) }
 })
 
 // F4: a late-arriving ancestor header must update the descendant marker, so a
