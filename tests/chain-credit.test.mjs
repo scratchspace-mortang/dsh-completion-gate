@@ -478,6 +478,37 @@ test('two markers over one chain keep their own working directories', async t =>
   } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
 })
 
+// An incomplete marker can only guess at an ancestor; a later complete marker
+// resolves it. Whichever marker the directory lists first must not decide the
+// outcome, so both orders are pinned here.
+for (const order of ['guessed-then-complete', 'complete-then-guessed']) {
+  test(`an incomplete chain is refined by a complete one (${order})`, async t => {
+    const midRoot = tempRepo()
+    const childRoot = tempRepo()
+    const first = service()
+    const settingsDir = first.__testSettingsDir
+    try {
+      const parent = parentOf(midRoot)
+      parentIdleTurn(first, parent, 1)
+      fs.mkdirSync(settingsDir, { recursive: true })
+      const marker = (name, payload) => fs.writeFileSync(path.join(settingsDir, name), JSON.stringify(payload, null, 2) + '\n')
+      // The marker file order is what used to decide the ancestor, so the file
+      // names are swapped rather than the payloads.
+      const guessed = ['completion-gate-credited-x-child.json', { version: 1, writerId: 'x-child', parentId: 'm-mid', cwd: childRoot, chain: ['x-child', 'm-mid'], complete: false, turns: [{ turn: 1, ended: true, paths: ['x.js'] }] }]
+      const complete = ['completion-gate-credited-y-child.json', { version: 1, writerId: 'y-child', parentId: 'm-mid', cwd: childRoot, chain: ['y-child', 'm-mid', parent.id], complete: true, turns: [{ turn: 1, ended: true, paths: ['y.js'] }] }]
+      const pair = order === 'guessed-then-complete' ? [guessed, complete] : [complete, guessed]
+      for (const [name, payload] of pair) marker(name, payload)
+      const second = service({ settingsDir })
+      second.__testSettingsDir = settingsDir
+      parentIdleTurn(second, parent, 1)
+      const report = await second.repositoryReport(agentFor(midRoot, parent.id))
+      const filed = report.repositories.flatMap(repo => repo.files.map(file => file.absolute)).sort()
+      assert.deepEqual(filed, [path.join(childRoot, 'x.js'), path.join(childRoot, 'y.js')].sort(), `both writes file in ${order}: ${JSON.stringify(filed)}`)
+      assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `no false gap in ${order}: ${JSON.stringify(report.notices)}`)
+    } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
+  })
+}
+
 // A writer that changed a file through bash or run_code records no path, and its
 // recorder entry exists only once a call reached the gate. The steady state is a
 // status before that call, so the walk must visit lineage writers too, not only
