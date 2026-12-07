@@ -478,11 +478,14 @@ test('two markers over one chain keep their own working directories', async t =>
   } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
 })
 
-// An incomplete marker can only guess at an ancestor; a later complete marker
-// resolves it. Whichever marker the directory lists first must not decide the
-// outcome, so both orders are pinned here.
-for (const order of ['guessed-then-complete', 'complete-then-guessed']) {
-  test(`an incomplete chain is refined by a complete one (${order})`, async t => {
+// An incomplete marker can only guess at an ancestor; a complete marker
+// resolves it. `loadRetained` sorts marker FILE names, so the file names decide
+// the read order. Both orders are pinned, and each test asserts the order it
+// actually produced: swapping only the write order leaves both iterations
+// reading the same file first, which is how the complete-first case once looked
+// green while it never ran.
+for (const guessedReadsFirst of [true, false]) {
+  test(`an incomplete chain is refined by a complete one (${guessedReadsFirst ? 'guessed read first' : 'complete read first'})`, async t => {
     const midRoot = tempRepo()
     const childRoot = tempRepo()
     const first = service()
@@ -491,23 +494,104 @@ for (const order of ['guessed-then-complete', 'complete-then-guessed']) {
       const parent = parentOf(midRoot)
       parentIdleTurn(first, parent, 1)
       fs.mkdirSync(settingsDir, { recursive: true })
-      const marker = (name, payload) => fs.writeFileSync(path.join(settingsDir, name), JSON.stringify(payload, null, 2) + '\n')
-      // The marker file order is what used to decide the ancestor, so the file
-      // names are swapped rather than the payloads.
-      const guessed = ['completion-gate-credited-x-child.json', { version: 1, writerId: 'x-child', parentId: 'm-mid', cwd: childRoot, chain: ['x-child', 'm-mid'], complete: false, turns: [{ turn: 1, ended: true, paths: ['x.js'] }] }]
-      const complete = ['completion-gate-credited-y-child.json', { version: 1, writerId: 'y-child', parentId: 'm-mid', cwd: childRoot, chain: ['y-child', 'm-mid', parent.id], complete: true, turns: [{ turn: 1, ended: true, paths: ['y.js'] }] }]
-      const pair = order === 'guessed-then-complete' ? [guessed, complete] : [complete, guessed]
-      for (const [name, payload] of pair) marker(name, payload)
+      const marker = (writerId, payload) => fs.writeFileSync(path.join(settingsDir, `completion-gate-credited-${writerId}.json`), JSON.stringify(payload, null, 2) + '\n')
+      // The guess sorts first in one iteration and the complete chain first in
+      // the other, so the two iterations really read opposite orders.
+      const guessedId = guessedReadsFirst ? 'a-child' : 'z-child'
+      const completeId = guessedReadsFirst ? 'z-child' : 'a-child'
+      marker(guessedId, { version: 1, writerId: guessedId, parentId: 'm-mid', cwd: childRoot, chain: [guessedId, 'm-mid'], complete: false, turns: [{ turn: 1, ended: true, paths: ['guessed.js'] }] })
+      marker(completeId, { version: 1, writerId: completeId, parentId: 'm-mid', cwd: childRoot, chain: [completeId, 'm-mid', parent.id], complete: true, turns: [{ turn: 1, ended: true, paths: ['leaf.js'] }] })
+      const readOrder = fs.readdirSync(settingsDir).filter(name => name.endsWith('.json')).sort()
+      const firstRead = guessedReadsFirst ? guessedId : completeId
+      assert.match(readOrder[0], new RegExp(firstRead), `this iteration reads ${firstRead} first: ${JSON.stringify(readOrder)}`)
       const second = service({ settingsDir })
       second.__testSettingsDir = settingsDir
       parentIdleTurn(second, parent, 1)
       const report = await second.repositoryReport(agentFor(midRoot, parent.id))
-      const filed = report.repositories.flatMap(repo => repo.files.map(file => file.absolute)).sort()
-      assert.deepEqual(filed, [path.join(childRoot, 'x.js'), path.join(childRoot, 'y.js')].sort(), `both writes file in ${order}: ${JSON.stringify(filed)}`)
-      assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `no false gap in ${order}: ${JSON.stringify(report.notices)}`)
+      assert.deepEqual(filesOf(report), [path.join(childRoot, 'guessed.js'), path.join(childRoot, 'leaf.js')].sort(), `both writes file whichever marker is read first: ${JSON.stringify(filesOf(report))}`)
+      assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `no false gap: ${JSON.stringify(report.notices)}`)
     } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
   })
 }
+
+// A writer's own marker fills its record whenever it is read, not only when no
+// other marker mentioned the writer first. Read between two sibling markers, its
+// own parent link and its own working directory must survive, or both siblings'
+// writes stop filing and the middle write is resolved against a sibling's root.
+test("a writer's own marker read between two siblings owns its record", async t => {
+  const midRoot = tempRepo()
+  const childRoot = tempRepo()
+  const first = service()
+  const settingsDir = first.__testSettingsDir
+  try {
+    const parent = parentOf(midRoot)
+    parentIdleTurn(first, parent, 1)
+    fs.mkdirSync(settingsDir, { recursive: true })
+    const marker = (writerId, payload) => fs.writeFileSync(path.join(settingsDir, `completion-gate-credited-${writerId}.json`), JSON.stringify(payload, null, 2) + '\n')
+    marker('a-leaf-1', { version: 1, writerId: 'a-leaf-1', parentId: 'm-mid', cwd: childRoot, chain: ['a-leaf-1', 'm-mid'], complete: false, turns: [{ turn: 1, ended: true, paths: ['a.js'] }] })
+    marker('m-mid', { version: 1, writerId: 'm-mid', parentId: parent.id, cwd: midRoot, chain: ['m-mid', parent.id], complete: true, turns: [{ turn: 1, ended: true, paths: ['mid.js'] }] })
+    marker('z-leaf-2', { version: 1, writerId: 'z-leaf-2', parentId: 'm-mid', cwd: childRoot, chain: ['z-leaf-2', 'm-mid'], complete: false, turns: [{ turn: 1, ended: true, paths: ['z.js'] }] })
+    const readOrder = fs.readdirSync(settingsDir).filter(name => name.endsWith('.json')).sort()
+    assert.deepEqual(readOrder, ['completion-gate-credited-a-leaf-1.json', 'completion-gate-credited-m-mid.json', 'completion-gate-credited-z-leaf-2.json'], `the middle marker is read between its siblings: ${JSON.stringify(readOrder)}`)
+    const second = service({ settingsDir })
+    second.__testSettingsDir = settingsDir
+    parentIdleTurn(second, parent, 1)
+    const report = await second.repositoryReport(agentFor(midRoot, parent.id))
+    assert.deepEqual(filesOf(report), [path.join(childRoot, 'a.js'), path.join(midRoot, 'mid.js'), path.join(childRoot, 'z.js')].sort(), `every writer files against its own root: ${JSON.stringify(filesOf(report))}`)
+    assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `no false gap: ${JSON.stringify(report.notices)}`)
+  } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
+})
+
+// A sibling's complete chain resolves a shared ancestor before that ancestor's
+// own marker is read. The own marker then still decides the ancestor's working
+// directory: taking the sibling's root would file the mid write in the wrong
+// repository with no notice at all, which is worse than a false gap.
+test("a complete sibling chain cannot move another writer's record", async t => {
+  const midRoot = tempRepo()
+  const childRoot = tempRepo()
+  const first = service()
+  const settingsDir = first.__testSettingsDir
+  try {
+    const parent = parentOf(midRoot)
+    parentIdleTurn(first, parent, 1)
+    fs.mkdirSync(settingsDir, { recursive: true })
+    const marker = (writerId, payload) => fs.writeFileSync(path.join(settingsDir, `completion-gate-credited-${writerId}.json`), JSON.stringify(payload, null, 2) + '\n')
+    marker('a-leaf-1', { version: 1, writerId: 'a-leaf-1', parentId: 'm-mid', cwd: childRoot, chain: ['a-leaf-1', 'm-mid', parent.id], complete: true, turns: [{ turn: 1, ended: true, paths: ['a.js'] }] })
+    marker('m-mid', { version: 1, writerId: 'm-mid', parentId: parent.id, cwd: midRoot, chain: ['m-mid', parent.id], complete: true, turns: [{ turn: 1, ended: true, paths: ['mid.js'] }] })
+    const second = service({ settingsDir })
+    second.__testSettingsDir = settingsDir
+    parentIdleTurn(second, parent, 1)
+    const report = await second.repositoryReport(agentFor(midRoot, parent.id))
+    assert.deepEqual(filesOf(report), [path.join(childRoot, 'a.js'), path.join(midRoot, 'mid.js')].sort(), `the mid write files in its own repository: ${JSON.stringify(filesOf(report))}`)
+    assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `no false gap: ${JSON.stringify(report.notices)}`)
+  } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
+})
+
+// A live header outranks every retained record: a marker whose chain names an
+// ancestor must not replace that ancestor's own entry, or the chain is walked
+// through a parent link the ancestor never had.
+test('a marker chain cannot replace a live header', async t => {
+  const midRoot = tempRepo()
+  const childRoot = tempRepo()
+  const first = service()
+  const settingsDir = first.__testSettingsDir
+  try {
+    const parent = parentOf(midRoot)
+    parentIdleTurn(first, parent, 1)
+    fs.mkdirSync(settingsDir, { recursive: true })
+    fs.writeFileSync(path.join(settingsDir, 'completion-gate-credited-a-child.json'), JSON.stringify({
+      version: 1, writerId: 'a-child', parentId: parent.id, cwd: childRoot,
+      chain: ['a-child', parent.id, 'ghost-top'], complete: true,
+      turns: [{ turn: 1, ended: true, paths: ['a.js'] }],
+    }, null, 2) + '\n')
+    const second = service({ settingsDir })
+    second.__testSettingsDir = settingsDir
+    parentIdleTurn(second, parent, 1)
+    const report = await second.repositoryReport(agentFor(midRoot, parent.id))
+    assert.deepEqual(filesOf(report), [path.join(childRoot, 'a.js')], `the header's root decides the chain: ${JSON.stringify(filesOf(report))}`)
+    assert.equal(report.notices.some(notice => /Coverage unknown/.test(notice)), false, `no false gap: ${JSON.stringify(report.notices)}`)
+  } finally { fs.rmSync(settingsDir, { recursive: true, force: true }) }
+})
 
 // A writer that changed a file through bash or run_code records no path, and its
 // recorder entry exists only once a call reached the gate. The steady state is a
